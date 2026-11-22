@@ -464,3 +464,41 @@ The `dropped` list is self-reported and undercounts. In Rocchia (2611.23274),
 primary source for A12 step 1. A ruling step should look first at dismissals
 without code proof (the Sashiko rule). The report uses zero model calls and omits
 gold matching, which would require judge calls.
+
+## Co-located misses (A13 step 1)
+
+```sh
+node evals/quality-review/colocated-report.mjs --trials <dir> --cases <file> \
+  --judge codex:<model> --judge claude:<model> --cache <dir> \
+  --limitless <source-clone> --out <file> [--seed <int>] [--draws <int>] [--window <int>]
+```
+
+Use the two judge targets and cache from the judged run. The script makes zero
+model calls. It counts eligible trials missing either cached judgment as
+unjudged and analyzes missed required golds using the existing catch rule.
+The Limitless clone must already contain the case commits. The script reads
+new-side added lines with Git and counts misses whose files have no added
+lines as `excludedOutOfDiff`.
+
+With `--window <int>`, a finding in the same file co-locates if its line falls
+within the gold range extended by that many lines on both ends, inclusive.
+The window is a non-negative integer and applies to observed counts, chance
+draws, and the secondary breakdown. The default and pre-registered primary is
+window 0. All Limitless gold ranges are single lines, so window 0 requires a
+finding on the exact gold line. Window 10 is a pre-registered secondary run.
+
+Each draw moves the start of every included range to a uniformly sampled added
+line in that file and preserves its width. Mulberry32 uses the low 32 bits of
+the seed. The defaults are seed
+20261116 and 1000 draws. The report gives mean chance shares and empirical
+nearest-rank 2.5th and 97.5th percentiles per runtime and pooled.
+
+Park if excess (observed share minus mean chance share) is below 0.10 or
+observed share is below 0.15. Otherwise continue. With no included misses,
+shares and excess are null and the report parks.
+
+The secondary breakdown reports counts and chance shares within the mapped
+and unmapped subsets. It also gives the results after removing every finding
+either judge mapped to that gold, using the same sampled starts. The park
+decision uses the primary statistics. The `units` array lists each included
+miss for hand review.
