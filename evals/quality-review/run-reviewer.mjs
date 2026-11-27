@@ -50,7 +50,9 @@ export function validateFindings(value, droppedField = 'off') {
 }
 export function parseTranscript(stdout, runtime) {
   const toolCalls = {}, seen = new Set();
-  const models = new Map();
+  const models = new Map(), stopReasons = new Set();
+  let maxTurns = false;
+  const observeStop = reason => { if (typeof reason === 'string') stopReasons.add(reason); };
   function observe(model, events, costUsd) {
     if (typeof model !== 'string') return;
     const usage = models.get(model) ?? { events: 0, costUsd: null };
@@ -64,6 +66,7 @@ export function parseTranscript(stdout, runtime) {
     let e; try { e = JSON.parse(line); } catch { error = 'Unparseable transcript JSONL'; continue; }
     if (!e || typeof e !== 'object') { error = 'Invalid transcript event'; continue; }
     if (runtime === 'codex') {
+      observeStop(e.stop_reason);
       if (typeof e.model === 'string') modelReported = e.model;
       observe(e.model, 1);
       observe(e.item?.model, 1);
@@ -81,6 +84,7 @@ export function parseTranscript(stdout, runtime) {
         observe(e.model, 0);
       }
       if (e.type === 'assistant') {
+        observeStop(e.message?.stop_reason);
         observe(e.message?.model, 1);
         const content = e.message?.content;
         for (const b of Array.isArray(content) ? content : []) {
@@ -93,6 +97,8 @@ export function parseTranscript(stdout, runtime) {
         }
       }
       if (e.type === 'result') {
+        observeStop(e.stop_reason);
+        if (e.subtype === 'error_max_turns') maxTurns = true;
         if (e.modelUsage && typeof e.modelUsage === 'object' && !Array.isArray(e.modelUsage)) {
           for (const [model, usage] of Object.entries(e.modelUsage)) observe(model, 0, usage?.costUSD);
         }
@@ -104,7 +110,7 @@ export function parseTranscript(stdout, runtime) {
   }
   const modelsObserved = Object.fromEntries(models);
   const extraModels = Object.keys(modelsObserved).some(model => model !== modelReported);
-  return { toolCalls, modelReported, modelsObserved, extraModels, final, error, cost };
+  return { toolCalls, modelReported, modelsObserved, extraModels, final, error, cost, stopReasons: [...stopReasons].sort(), maxTurns };
 }
 export async function runReviewer(opts) {
   const { caseId, caseRepo, expectedShas: { base, head }, runtime, model, effort, sample, promptFile, outDir,
@@ -125,7 +131,8 @@ export async function runReviewer(opts) {
       ...(promptMetadata.droppedField === 'on' && { droppedField: 'on' }),
     }),
     instructionManifest: manifest, instructionFilesChanged: changedInstructionFiles(caseRepo), toolCalls: {},
-    cost: null, durationMs: 0, exitCode: null, status: 'error', findings: null, error: null };
+    cost: null, durationMs: 0, exitCode: null, status: 'error', findings: null, error: null,
+    stopReasons: [], failureClass: null, refusalSuspected: false, okWithStopFlag: false };
   mkdirSync(outDir, { recursive: true });
   const prefix = join(outDir, `${caseId}.${runtime}.s${sample}`), start = performance.now();
   const stdoutChunks = [], stderrChunks = [];
@@ -146,20 +153,41 @@ export async function runReviewer(opts) {
   record.durationMs = Math.round(performance.now() - start);
   const stdout = redact(Buffer.concat(stdoutChunks).toString(), secrets);
   writeFileSync(`${prefix}.jsonl`, stdout); writeFileSync(`${prefix}.stderr`, redact(Buffer.concat(stderrChunks).toString(), secrets));
+  let failureStage = 'transcript-error', maxTurns = false;
   try {
     const parsed = parseTranscript(stdout.toString('utf8'), runtime);
     record.cost = parsed.cost; record.toolCalls = parsed.toolCalls; record.modelReported = parsed.modelReported;
     record.modelsObserved = parsed.modelsObserved; record.extraModels = parsed.extraModels;
+    record.stopReasons = parsed.stopReasons;
+    maxTurns = parsed.maxTurns;
     if (timedOut) throw new Error(`Timeout after ${timeoutMs}ms`);
     if (launchError) throw new Error(launchError);
-    if (record.exitCode !== 0) throw new Error(`Reviewer exit code ${record.exitCode}`);
+    if (record.exitCode !== 0) {
+      failureStage = 'exit-code';
+      throw new Error(`Reviewer exit code ${record.exitCode}`);
+    }
     if (parsed.error) throw new Error(parsed.error);
+    failureStage = 'missing-final';
     if (parsed.final === undefined) throw new Error('Missing final message');
+    failureStage = 'invalid-json';
     const review = typeof parsed.final === 'string' ? JSON.parse(parsed.final) : parsed.final;
+    failureStage = 'invalid-schema';
     record.findings = validateFindings(review, record.droppedField);
     if (record.droppedField === 'on') record.dropped = review.dropped;
     record.status = 'ok';
-  } catch (e) { record.error = timedOut ? `Timeout after ${timeoutMs}ms` : e.message; record.status = timedOut ? 'cancelled' : 'error'; }
+  } catch (e) {
+    record.error = timedOut ? `Timeout after ${timeoutMs}ms` : e.message;
+    record.status = timedOut ? 'cancelled' : 'error';
+    if (timedOut) record.failureClass = 'timeout';
+    else if (launchError) record.failureClass = 'launch';
+    else if (record.stopReasons.includes('refusal')) record.failureClass = 'refusal';
+    else if (record.stopReasons.includes('max_tokens') || maxTurns) record.failureClass = 'truncated';
+    else record.failureClass = failureStage;
+    record.refusalSuspected = record.failureClass === 'refusal'
+      || /refus|safety|safeguard|usage polic|cyber|content polic/i.test(record.error);
+  }
+  record.okWithStopFlag = record.status === 'ok'
+    && record.stopReasons.some(reason => reason === 'refusal' || reason === 'max_tokens');
   Object.assign(record, JSON.parse(redact(JSON.stringify(record), secrets)));
   writeFileSync(`${prefix}.json`, `${JSON.stringify(record, null, 2)}\n`);
   return record;

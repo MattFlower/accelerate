@@ -94,6 +94,13 @@ for (const runtime of ['codex', 'claude']) {
     const r = await runReviewer({ ...f, runtime, bin, timeoutMs: mode === 'hang' ? 100 : 5000 });
     assert.equal(r.status, mode === 'finding' ? 'ok' : mode === 'hang' ? 'cancelled' : 'error', r.error);
     assert.deepEqual(r.findings, mode === 'finding' ? [finding] : null);
+    assert.equal(r.failureClass, {
+      finding: null, garbage: 'invalid-json', rawgarbage: 'transcript-error', invalid: 'invalid-schema',
+      missing: 'missing-final', exit: 'exit-code', hang: 'timeout',
+    }[mode]);
+    assert.deepEqual(r.stopReasons, []);
+    assert.equal(r.refusalSuspected, false);
+    assert.equal(r.okWithStopFlag, false);
     if (mode !== 'finding') assert.equal(typeof r.error, 'string');
     if (mode === 'exit') assert.equal(r.exitCode, 7);
   });
@@ -303,3 +310,53 @@ test('reviewer validates and retains dropped candidates only in the on arm', asy
   assert.deepEqual(result.modelsObserved, { 'reported-model': { events: 0, costUsd: null } });
   assert.equal(result.extraModels, false);
 });
+
+const stopFixtures = [
+  {
+    name: 'refusal takes precedence over a Claude result error and exit code',
+    runtime: 'claude', exitCode: 7, failureClass: 'refusal', refusalSuspected: true,
+    stopReasons: ['max_tokens', 'refusal'], error: 'Reviewer exit code 7',
+    events: [
+      { type: 'assistant', message: { stop_reason: 'refusal' } },
+      { type: 'assistant', message: { stop_reason: 'refusal' } },
+      { type: 'assistant', message: { stop_reason: null } },
+      { type: 'result', is_error: true, stop_reason: 'max_tokens' },
+    ],
+  },
+  {
+    name: 'token limit with cut-off JSON', runtime: 'claude', failureClass: 'truncated',
+    stopReasons: ['max_tokens'], events: [{ type: 'result', result: '{"findings":[', stop_reason: 'max_tokens' }],
+  },
+  {
+    name: 'maximum turns without a stop reason', runtime: 'claude', failureClass: 'truncated',
+    stopReasons: [], error: 'Claude result: error_max_turns',
+    events: [{ type: 'result', subtype: 'error_max_turns', is_error: true }],
+  },
+  {
+    name: 'Codex failed turn with a safety hint', runtime: 'codex', failureClass: 'transcript-error',
+    stopReasons: ['other'], refusalSuspected: true, error: 'Safety check failed',
+    events: [{ type: 'turn.failed', stop_reason: 'other', error: { message: 'Safety check failed' } }],
+  },
+  {
+    name: 'valid Claude output with a stop flag', runtime: 'claude', failureClass: null,
+    stopReasons: ['refusal'], events: [{ type: 'result', structured_output: { findings: [] }, stop_reason: 'refusal' }],
+  },
+];
+for (const { name, runtime, events, exitCode = 0, failureClass, stopReasons, refusalSuspected = false, error } of stopFixtures) {
+  test(name, async t => {
+    const f = fixture(t), bin = join(f.root, 'fixture-reviewer');
+    const transcript = events.map(JSON.stringify).join('\n');
+    writeFileSync(bin, `#!${process.execPath}
+for await (const chunk of process.stdin) {}
+console.log(${JSON.stringify(transcript)});
+process.exitCode = ${exitCode};
+`, { mode: 0o755 });
+    const result = await runReviewer({ ...f, runtime, bin });
+    assert.equal(result.status, failureClass ? 'error' : 'ok');
+    assert.equal(result.failureClass, failureClass);
+    assert.deepEqual(result.stopReasons, stopReasons);
+    assert.equal(result.refusalSuspected, refusalSuspected);
+    assert.equal(result.okWithStopFlag, failureClass === null);
+    if (error) assert.equal(result.error, error);
+  });
+}

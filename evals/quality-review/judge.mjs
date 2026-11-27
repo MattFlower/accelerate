@@ -135,11 +135,14 @@ export function wilson(passed, total) {
   return [Math.max(0, center - radius), Math.min(1, center + radius)];
 }
 const rate = (numerator, denominator) => ({ numerator, denominator, rate: denominator ? numerator / denominator : null, ci: wilson(numerator, denominator) });
+export function* requiredGoldIds(item) {
+  for (const [i, gold] of item.defects.entries()) {
+    if (gold.required) yield `G${i + 1}`;
+  }
+}
 // judge.ts:116–169; do not change mapping/caught rules without scoring approval.
 export function* requiredGoldDecisions(item, output, matches) {
-  for (const [i, gold] of item.defects.entries()) {
-    if (!gold.required) continue;
-    const id = `G${i + 1}`;
+  for (const id of requiredGoldIds(item)) {
     const mapped = matches.map(m => m.find(m => m.gold === id)?.finding);
     const decisions = mapped.map(id => Boolean(id && isBlocking(output.findings[Number(id.slice(1)) - 1])));
     yield { id, mapped, decisions, caught: decisions.every(Boolean) };
@@ -170,7 +173,10 @@ export function cleanMetrics(trials, cases) {
 }
 export function metricsReport(trials, cases, judges, cacheDir, secrets = []) {
   const ok = trials.filter(t => t.status === 'ok');
-  return { ...judgedMetrics(trials, cases, judges, cacheDir, secrets), clean: cleanMetrics(trials, cases),
+  const clean = cleanMetrics(trials, cases);
+  const defect = trials.filter(t => t.status !== 'ok' && cases.some(c => c.id === t.caseId && c.kind !== 'clean')).length;
+  return { ...judgedMetrics(trials, cases, judges, cacheDir, secrets), clean,
+    failedTrials: { defect, clean: clean.errors },
     withoutReview224: judgedMetrics(trials.filter(t => t.caseId !== 'review-224'), cases, judges, cacheDir, secrets),
     findingsPerTrial: { trials: ok.length, all: ok.length ? ok.reduce((n, t) => n + t.findings.length, 0) / ok.length : null,
       blocking: ok.length ? ok.reduce((n, t) => n + t.findings.filter(isBlocking).length, 0) / ok.length : null } };

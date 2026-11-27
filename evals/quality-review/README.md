@@ -502,3 +502,11 @@ and unmapped subsets. It also gives the results after removing every finding
 either judge mapped to that gold, using the same sampled starts. The park
 decision uses the primary statistics. The `units` array lists each included
 miss for hand review.
+
+## Failed trials (refusal, truncation)
+
+A failed trial is never treated as “no findings.” Recall still uses only trials
+with status `ok`. Run `node failures-report.mjs --trials <dir> --cases <cases.json>`
+to list failures per arm and see which required gold left the recall denominator
+because its case had no successful trial in that arm. Read any arm with a refusal,
+a truncation, or an `okWithStopFlag` trial by hand before counting its numbers.
