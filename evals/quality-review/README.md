@@ -107,6 +107,22 @@ summary, or summary-length refinement. Confidence is clamped to [0,1] after type
 validation, matching `schemas.ts:133–136`; integer lines have no invented minimum.
 Unknown fields are rejected, as required by our strict output schema.
 
+Direct callers pass the following options to `runReviewer(opts)`.
+
+- Case and trial inputs are `caseId`, `caseRepo`, `expectedShas` (`{ base, head }`),
+  `runtime`, `model`, `effort`, and `sample`.
+- File and directory inputs are `promptFile` (the prompt file path), `outDir`,
+  and `scratchRoot`.
+- Optional `repo` sets the dataset repo identity. Optional `promptMetadata`
+  accepts `promptBuilder`, `verifierClause`, `promptSourcePin`, `omitRequest`,
+  and `droppedField`.
+- `passAuth` defaults to `false`. It also accepts an array of auth environment
+  variable names or `true` for `CLAUDE_CODE_OAUTH_TOKEN`. `bin` defaults to
+  `runtime`, and `timeoutMs` defaults to `1_200_000`.
+- `budget` is a mutable `{ max, used }` object created by `callBudget(max)`,
+  with `used` initialized to `0`. Each launch consumes one call. The default
+  budget allows zero calls.
+
 ### Invocation reference and deliberate differences
 
 All line references below are in the read-only limitless clone at `e42003a`.
@@ -245,8 +261,12 @@ made during development; tests use fake binaries only.
 The report includes clean must-fix rate and error count, mean total and blocking
 findings per successful trial, primary recall with all cases, and secondary
 `withoutReview224` recall (pre-registered because review-224 edits AGENTS.md).
-Errors never count as clean passes. These are aggregate trial metrics; compare
-systems using separately selected trial directories.
+The clean must-fix rate denominator includes only successful (`status: ok`)
+clean trials. The report counts failed clean trials separately as `errors`,
+and they never count as passes. This matches `falseBlock` in limitless
+`src/evals/stats.ts` at `e42003a`, which uses successful, graded trials
+to compute the clean rate. Compare aggregate metrics across separately selected
+trial directories.
 
 ```sh
 node evals/quality-review/validation-sample.mjs \
@@ -510,3 +530,12 @@ with status `ok`. Run `node failures-report.mjs --trials <dir> --cases <cases.js
 to list failures per arm and see which required gold left the recall denominator
 because its case had no successful trial in that arm. Read any arm with a refusal,
 a truncation, or an `okWithStopFlag` trial by hand before counting its numbers.
+
+## Acceptance tests
+
+A separate session wrote these black-box tests from this README. See
+[acceptance/FINDINGS.md](acceptance/FINDINGS.md).
+
+```sh
+node --test 'evals/quality-review/acceptance/*.test.mjs'
+```

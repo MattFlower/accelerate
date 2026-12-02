@@ -42,6 +42,8 @@ function fixture(t, defects, overrides = {}) {
   writeFileSync(join(repo, 'multi.js'), 'anchor\n');
   const base = commit('base');
   writeFileSync(join(repo, 'single.js'), 'one\n');
+  mkdirSync(join(repo, 'src'));
+  writeFileSync(join(repo, 'src/a.ts'), 'one\n');
   writeFileSync(join(repo, 'multi.js'), 'added before\nanchor\nadded after\nalso added\n');
   writeFileSync(join(repo, 'deleted.js'), 'keep\n');
   const head = commit('head');
@@ -92,6 +94,22 @@ test('counts only included misses and preserves cached caught decisions', t => {
   assert.equal(report.pooled.excludedOutOfDiff, 2);
   assert.deepEqual(report.pooled.observed, { count: 1, share: 1 });
   assert.deepEqual(report.byRuntime.codex, report.pooled);
+});
+
+test('finding paths ignore leading ./ segments and preserve case', t => {
+  const f = fixture(t, [defect('src/a.ts', 1)]);
+  const trials = ['./src/a.ts', '././src/a.ts', 'SRC/a.ts'].map((file, index) =>
+    f.trial(index + 1, [finding(file, 1)]),
+  );
+  for (const trial of trials) {
+    for (const judge of [0, 1]) f.cache(trial, judge, [null]);
+  }
+  const { units } = f.report(trials);
+  assert.deepEqual(units.map(unit => [unit.sample, unit.file, unit.colocated]), [
+    [1, 'src/a.ts', true],
+    [2, 'src/a.ts', true],
+    [3, 'src/a.ts', false],
+  ]);
 });
 
 test('chance is seeded and retains the full gold width', t => {

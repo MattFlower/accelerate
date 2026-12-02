@@ -96,7 +96,7 @@ function collect(trials, cases, opts, secrets) {
       const candidates = [];
       const otherCandidates = [];
       for (const [index, finding] of output.findings.entries()) {
-        if (finding.file !== file) continue;
+        if (finding.file.replace(/^(?:\.\/)+/, '') !== file) continue;
         candidates.push(finding.line);
         if (!ownMatches.has(`F${index + 1}`)) otherCandidates.push(finding.line);
       }
