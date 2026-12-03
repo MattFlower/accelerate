@@ -2434,17 +2434,18 @@ ul, ol { margin: 0; padding-left: 18px; }
   function renderBlastRadius() {
     const br = diff.blast;
     const syms = br && Array.isArray(br.symbols) ? br.symbols : [];
-    const notes = br && Array.isArray(br.notes) ? br.notes : [];
-    if (!syms.length && !notes.length) return null;
+    const partners = br?.cochange?.partners || [];
+    const notes = [...(br?.notes || []), ...(br?.cochange?.notes || [])];
+    if (!syms.length && !partners.length && !notes.length) return null;
     // Same rule as the CLI's: mentioned beyond the diff, defined twice, or removed but still named somewhere.
     const rows = syms.filter((s) => s.outside.files > 0 || (s.alsoDefined || []).length > 0 || (s.change === "removed" && (s.inChange.lines || s.testFiles || s.comments || s.docs)));
     const gone = syms.filter((s) => s.change === "removed" && !rows.includes(s));
     const contained = syms.filter((s) => !rows.includes(s) && !gone.includes(s));
-    const sec = sectionShell("blast-radius", "Blast radius", "Where the changed names appear elsewhere at head");
+    const sec = sectionShell("blast-radius", "Blast radius", syms.length ? "Where the changed names appear elsewhere at head" : "");
     const loc = (p, line) => (byPath.has(p) ? h("a", { href: "#", class: "hr-ref", dataset: { ref: `${p}:${line}` } }, h("code", null, `${p}:${line}`)) : h("code", null, `${p}:${line}`));
     const names = (list) => list.map((s, i) => [i ? ", " : "", h("code", null, s.name)]);
     const el = h("div", { class: "blast" });
-    el.append(
+    if (syms.length) el.append(
       h(
         "p",
         { class: "blast-lede" },
@@ -2513,6 +2514,15 @@ ul, ol { margin: 0; padding-left: 18px; }
         ),
       );
     if ((t.unmentioned || []).length) el.append(h("p", { class: "blast-more" }, "Changed functions no test file names: ", t.unmentioned.map((n, i) => [i ? ", " : "", h("code", null, n)]), "."));
+    if (partners.length) {
+      el.append(h("div", null,
+        h("strong", null, "Often changed together"),
+        h("p", { class: "blast-lede" }, "Files that past commits changed alongside these files. History, not proof of a dependency: open one to decide whether it needs the same change."),
+        h("ul", { class: "blast-at" }, partners.map(({ path, with: matches }) =>
+          h("li", null, h("code", null, path), h("span", null, "with ", matches.map(({ file, together, of }, i) =>
+            [i ? ", " : "", h("code", null, file), ` in ${together} of ${of} commits`]))))),
+      ));
+    }
     for (const n of notes) el.append(h("p", { class: "signals-note" }, n));
     sec.append(el);
     return sec;

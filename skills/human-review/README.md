@@ -41,7 +41,8 @@ The page leads with the shape of the change, then drops into the code:
   removes (JavaScript, TypeScript, Python, Go, Ruby), the lines elsewhere in the
   repo that mention its name, with the code shown, and which tests mention it.
   A removed function whose name is still in use stands out. It's a text search
-  and says so: "mentioned", never "called".
+  and says so: "mentioned", never "called". "Often changed together" shows
+  which files Git history frequently changed alongside the files in the diff.
 - **Before you approve**: the agent's open questions (answer them inline),
   what it actually verified, and a checklist of things to try yourself.
 - **All files, by concern**: every changed file grouped by what it does
