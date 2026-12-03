@@ -904,6 +904,61 @@ function changedSymbols(files, readOld, readNew) {
   return [...syms.values()].sort((a, b) => a.rank - b.rank).slice(0, BLAST_MAX_NAMES);
 }
 
+const COCHANGE_NOISE = /(^|\/)(__snapshots__|goldens?)\/|\.(snap|golden|lock|min\.js|min\.css|map)$|(^|\/)(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|go\.sum)$/;
+const COCHANGE_RELEASE = /^(changelog|changes|history|releases?|news)$/i;
+
+function isCochangeNoise(p) {
+  const basename = p.slice(p.lastIndexOf("/") + 1);
+  return COCHANGE_NOISE.test(p) || COCHANGE_RELEASE.test(basename.replace(/\.(md|markdown|txt|rst|adoc)$/, ""));
+}
+
+function isReviewOutput(p, outRel) {
+  return p.startsWith(".human-review/") || (outRel && (p === outRel || p.startsWith(outRel + "/")));
+}
+
+function coChanges(root, files, commit, outRel) {
+  const result = { commits: 200, minCommits: 3, minShare: 0.3, partners: [], notes: [] };
+  const changed = [...new Set(files.flatMap((f) => f.status === "renamed" && f.oldPath ? [f.path, f.oldPath] : [f.path]))].sort();
+  if (!changed.length) return result;
+  const tree = gitQuiet(["ls-tree", "-r", "--name-only", "-z", commit], { cwd: root });
+  if (tree === null) return null;
+  const changedSet = new Set(changed);
+  const existing = new Set(tree.split("\0").filter((p) => p && !changedSet.has(p) && !isReviewOutput(p, outRel)
+    && !isCochangeNoise(p)));
+  const partners = new Map();
+  const limit = 100;
+  if (changed.length > limit) result.notes.push(`Often changed together skipped ${changed.length - limit} changed paths after the first ${limit}.`);
+  for (const file of changed.slice(0, limit)) {
+    const log = gitQuiet(["--literal-pathspecs", "log", "-n", String(result.commits), "--format=%x00%H", "--name-only", "-z",
+      "--no-renames", "--full-diff", "--no-show-signature", commit, "--", file], { cwd: root });
+    if (log === null) return null;
+    const counts = new Map();
+    let retained = 0;
+    // A leading NUL marks each commit. Paths are NUL-delimited, even when they contain newlines.
+    for (const chunk of log.slice(1).split("\0\0")) {
+      if (!chunk) continue;
+      const [, ...paths] = chunk.split("\0");
+      if (paths.length) paths[0] = paths[0].replace(/^\n/, "");
+      const touched = new Set(paths.filter(Boolean));
+      if (touched.size > 50) continue;
+      retained++;
+      for (const p of touched) {
+        if (existing.has(p)) counts.set(p, (counts.get(p) || 0) + 1);
+      }
+    }
+    // Stable sort keeps the order in which equally frequent paths first appeared.
+    for (const [p, together] of [...counts].sort((a, b) => b[1] - a[1]).slice(0, 10)) {
+      if (together < result.minCommits || together / retained < result.minShare) continue;
+      if (isTestPath(p) || p.endsWith(".md")) continue;
+      if (!partners.has(p)) partners.set(p, { path: p, with: [] });
+      partners.get(p).with.push({ file, together, of: retained });
+    }
+  }
+  const maxShare = (partner) => Math.max(...partner.with.map(({ together, of }) => together / of));
+  result.partners = [...partners.values()].sort((a, b) => maxShare(b) - maxShare(a) || (a.path > b.path) - (a.path < b.path));
+  return result;
+}
+
 function blastRadius(root, files, { headSha, worktree, untracked, outRel, readOld, readNew, redact }) {
   const out = { symbols: [], tests: { mentioning: [], unmentioned: [] }, notes: [] };
   const syms = changedSymbols(files, readOld, readNew);
@@ -938,7 +993,7 @@ function blastRadius(root, files, { headSha, worktree, untracked, outRel, readOl
     const [rp, ln, text = ""] = rec.split("\0");
     const p = rp.startsWith(prefix) ? rp.slice(prefix.length) : rp;
     const line = Number(ln);
-    if (!p || p.startsWith(".human-review/") || (outRel && (p === outRel || p.startsWith(outRel + "/")))) continue;
+    if (!p || isReviewOutput(p, outRel)) continue;
     if (generatedReason(p) || text.length > 400) continue;
     const lang = languageFor(p);
     const jsLike = lang === "javascript" || lang === "typescript";
@@ -1417,6 +1472,9 @@ function collect(opts) {
     readNew: (p) => readFileAt(root, { sha: headSha, worktree }, p),
     redact,
   });
+  const cochange = coChanges(root, files, worktree ? "HEAD" : headSha, outRel);
+  if (cochange) blast.cochange = cochange;
+  else blast.notes.push("Blast radius left out often changed together: searching git history failed or timed out.");
   const signals = historySignals(root, files, { baseSha: baseIsTree ? null : baseSha, logRange, worktree, redact });
 
   const remote = (git(["remote", "get-url", "origin"], { cwd: root, allowFail: true }) || "").trim();
@@ -1533,6 +1591,13 @@ function renderReviewText(diff) {
       out.push(`#   ${BLAST_CHANGE[s.change]} ${s.kind} ${s.name} (${s.file}:${s.line}${s.side === "old" ? " old" : ""}): ${where}; named in ${s.testFiles} test file(s)${extra ? `; also ${extra}` : ""}${s.alsoDefined.length ? `; also defined at ${s.alsoDefined.join(", ")}` : ""}`);
     }
   }
+  if (br.cochange?.partners.length) {
+    out.push("#", "# Often changed together (git history, not a dependency):");
+    for (const partner of br.cochange.partners) {
+      out.push(`#   ${partner.path}: with ${partner.with.map(({ file, together, of }) => `${file} in ${together} of ${of} commits`).join(", ")}`);
+    }
+  }
+  for (const note of [...(br.notes || []), ...(br.cochange?.notes || [])]) out.push(`#   (${note})`);
   out.push("");
   for (const f of diff.files) {
     const label = f.status === "renamed" ? `${f.oldPath} → ${f.path}` : f.path;
@@ -2030,7 +2095,7 @@ function validate(recap, diff, recapDir) {
   if ((typeof recap.background === "string" && recap.background.trim()) || (Array.isArray(recap.terms) && recap.terms.length)) builtIn.add("background");
   if (Array.isArray(recap.terms) && recap.terms.length) builtIn.add("terms");
   if ((recap.keyChanges || []).length) builtIn.add("key-changes");
-  if ((diff.blast?.symbols || []).length || (diff.blast?.notes || []).length) builtIn.add("blast-radius");
+  if (diff.blast?.symbols?.length || diff.blast?.notes?.length || diff.blast?.cochange?.partners.length || diff.blast?.cochange?.notes.length) builtIn.add("blast-radius");
   if ((recap.questions || []).length || (recap.checks?.verified || []).length || (recap.checks?.manual || []).length) builtIn.add("checks");
   if (recap.focus !== undefined) {
     if (!Array.isArray(recap.focus)) err("focus", "must be an array");

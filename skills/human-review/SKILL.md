@@ -435,6 +435,11 @@ functions no test file names. It's a text search, so it says "mentioned", not
 "called". Short and generic names (`get`, `render`, `parse`) are skipped. You
 can't edit it.
 
+"Often changed together" uses MergeAtlas-style co-change. For each changed path, it checks up to 200 commits, skips commits touching more than 50 files, and shows up to 10 partners that appear in at least 3 and 30% of the remaining commits.
+Treat it as history. It never establishes a call or dependency.
+Open partners that hold the same rule, value, string, or config and check whether they needed the same change.
+Never write that a partner "is affected" without opening it and quoting the line.
+
 - Use it to decide what to read **outside** the diff. Open the mentions that
   matter, especially for a `removed` name that's still mentioned or a
   `signature changed` function mentioned in files this change didn't touch.
