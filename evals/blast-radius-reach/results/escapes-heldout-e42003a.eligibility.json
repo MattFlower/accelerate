@@ -1,0 +1,458 @@
+[
+  {
+    "id": "review-135",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 12,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-136",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 14,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-137",
+    "eligible": true,
+    "reason": null,
+    "|D|": 10,
+    "|T|": 2,
+    "|T2|": 0
+  },
+  {
+    "id": "review-139",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 26,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-140",
+    "eligible": true,
+    "reason": null,
+    "|D|": 19,
+    "|T|": 2,
+    "|T2|": 1
+  },
+  {
+    "id": "review-141",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 13,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-142",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 13,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-143",
+    "eligible": true,
+    "reason": null,
+    "|D|": 23,
+    "|T|": 1,
+    "|T2|": 0
+  },
+  {
+    "id": "review-147",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 9,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-148",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 9,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-149",
+    "eligible": true,
+    "reason": null,
+    "|D|": 10,
+    "|T|": 1,
+    "|T2|": 0
+  },
+  {
+    "id": "review-157",
+    "eligible": true,
+    "reason": null,
+    "|D|": 5,
+    "|T|": 4,
+    "|T2|": 2
+  },
+  {
+    "id": "review-158",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 9,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-159",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 9,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-162",
+    "eligible": true,
+    "reason": null,
+    "|D|": 11,
+    "|T|": 5,
+    "|T2|": 2
+  },
+  {
+    "id": "review-164",
+    "eligible": true,
+    "reason": null,
+    "|D|": 4,
+    "|T|": 3,
+    "|T2|": 0
+  },
+  {
+    "id": "review-165",
+    "eligible": true,
+    "reason": null,
+    "|D|": 2,
+    "|T|": 1,
+    "|T2|": 0
+  },
+  {
+    "id": "review-170",
+    "eligible": true,
+    "reason": null,
+    "|D|": 5,
+    "|T|": 4,
+    "|T2|": 0
+  },
+  {
+    "id": "review-175",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 6,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-176",
+    "eligible": true,
+    "reason": null,
+    "|D|": 4,
+    "|T|": 1,
+    "|T2|": 0
+  },
+  {
+    "id": "review-177",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 5,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-180",
+    "eligible": true,
+    "reason": null,
+    "|D|": 7,
+    "|T|": 3,
+    "|T2|": 0
+  },
+  {
+    "id": "review-182",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 13,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-183",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 19,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-184",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 20,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-185",
+    "eligible": true,
+    "reason": null,
+    "|D|": 18,
+    "|T|": 5,
+    "|T2|": 0
+  },
+  {
+    "id": "review-187",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 14,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-188",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 21,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-190",
+    "eligible": true,
+    "reason": null,
+    "|D|": 26,
+    "|T|": 1,
+    "|T2|": 0
+  },
+  {
+    "id": "review-191",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 22,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-192",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 3,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-193",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 23,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-194",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 4,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-196",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 4,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-197",
+    "eligible": true,
+    "reason": null,
+    "|D|": 9,
+    "|T|": 1,
+    "|T2|": 0
+  },
+  {
+    "id": "review-198",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 10,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-199",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 15,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-202",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 9,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-203",
+    "eligible": true,
+    "reason": null,
+    "|D|": 18,
+    "|T|": 1,
+    "|T2|": 0
+  },
+  {
+    "id": "review-205",
+    "eligible": true,
+    "reason": null,
+    "|D|": 15,
+    "|T|": 3,
+    "|T2|": 0
+  },
+  {
+    "id": "review-206",
+    "eligible": true,
+    "reason": null,
+    "|D|": 6,
+    "|T|": 1,
+    "|T2|": 0
+  },
+  {
+    "id": "review-208",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 20,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-209",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 6,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-211",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 6,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-212",
+    "eligible": true,
+    "reason": null,
+    "|D|": 13,
+    "|T|": 1,
+    "|T2|": 0
+  },
+  {
+    "id": "review-213",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 6,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-220",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 8,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-221",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 8,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-222",
+    "eligible": true,
+    "reason": null,
+    "|D|": 5,
+    "|T|": 1,
+    "|T2|": 0
+  },
+  {
+    "id": "review-223",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 8,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-225",
+    "eligible": true,
+    "reason": null,
+    "|D|": 10,
+    "|T|": 3,
+    "|T2|": 1
+  },
+  {
+    "id": "review-228",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 6,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-229",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 20,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-230",
+    "eligible": true,
+    "reason": null,
+    "|D|": 7,
+    "|T|": 2,
+    "|T2|": 0
+  },
+  {
+    "id": "review-231",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 20,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-233",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 9,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-236",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 20,
+    "|T|": 0,
+    "|T2|": 0
+  }
+]

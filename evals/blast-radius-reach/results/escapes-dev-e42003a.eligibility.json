@@ -1,0 +1,410 @@
+[
+  {
+    "id": "review-134",
+    "eligible": true,
+    "reason": null,
+    "|D|": 11,
+    "|T|": 3,
+    "|T2|": 0
+  },
+  {
+    "id": "review-138",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 12,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-144",
+    "eligible": true,
+    "reason": null,
+    "|D|": 14,
+    "|T|": 5,
+    "|T2|": 0
+  },
+  {
+    "id": "review-145",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 14,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-146",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 26,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-150",
+    "eligible": true,
+    "reason": null,
+    "|D|": 3,
+    "|T|": 1,
+    "|T2|": 0
+  },
+  {
+    "id": "review-151",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 4,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-152",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 12,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-153",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 13,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-154",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 2,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-155",
+    "eligible": true,
+    "reason": null,
+    "|D|": 10,
+    "|T|": 2,
+    "|T2|": 2
+  },
+  {
+    "id": "review-156",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 2,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-160",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 12,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-161",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 14,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-163",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 15,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-166",
+    "eligible": true,
+    "reason": null,
+    "|D|": 17,
+    "|T|": 1,
+    "|T2|": 0
+  },
+  {
+    "id": "review-167",
+    "eligible": true,
+    "reason": null,
+    "|D|": 4,
+    "|T|": 1,
+    "|T2|": 0
+  },
+  {
+    "id": "review-168",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 9,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-169",
+    "eligible": true,
+    "reason": null,
+    "|D|": 6,
+    "|T|": 3,
+    "|T2|": 0
+  },
+  {
+    "id": "review-171",
+    "eligible": true,
+    "reason": null,
+    "|D|": 3,
+    "|T|": 2,
+    "|T2|": 0
+  },
+  {
+    "id": "review-172",
+    "eligible": true,
+    "reason": null,
+    "|D|": 8,
+    "|T|": 1,
+    "|T2|": 0
+  },
+  {
+    "id": "review-173",
+    "eligible": true,
+    "reason": null,
+    "|D|": 7,
+    "|T|": 2,
+    "|T2|": 1
+  },
+  {
+    "id": "review-174",
+    "eligible": true,
+    "reason": null,
+    "|D|": 7,
+    "|T|": 1,
+    "|T2|": 0
+  },
+  {
+    "id": "review-178",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 4,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-179",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 6,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-181",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 7,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-186",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 7,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-189",
+    "eligible": true,
+    "reason": null,
+    "|D|": 4,
+    "|T|": 1,
+    "|T2|": 0
+  },
+  {
+    "id": "review-195",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 10,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-200",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 14,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-201",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 12,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-204",
+    "eligible": true,
+    "reason": null,
+    "|D|": 4,
+    "|T|": 3,
+    "|T2|": 0
+  },
+  {
+    "id": "review-207",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 8,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-210",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 23,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-214",
+    "eligible": true,
+    "reason": null,
+    "|D|": 14,
+    "|T|": 2,
+    "|T2|": 0
+  },
+  {
+    "id": "review-215",
+    "eligible": true,
+    "reason": null,
+    "|D|": 18,
+    "|T|": 1,
+    "|T2|": 1
+  },
+  {
+    "id": "review-216",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 19,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-217",
+    "eligible": true,
+    "reason": null,
+    "|D|": 14,
+    "|T|": 2,
+    "|T2|": 0
+  },
+  {
+    "id": "review-218",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 11,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-219",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 12,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-224",
+    "eligible": true,
+    "reason": null,
+    "|D|": 26,
+    "|T|": 2,
+    "|T2|": 1
+  },
+  {
+    "id": "review-226",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 4,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-227",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 9,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-232",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 15,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-234",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 11,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-235",
+    "eligible": true,
+    "reason": null,
+    "|D|": 4,
+    "|T|": 1,
+    "|T2|": 0
+  },
+  {
+    "id": "review-237",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 6,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-238",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 13,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-239",
+    "eligible": true,
+    "reason": null,
+    "|D|": 2,
+    "|T|": 2,
+    "|T2|": 0
+  },
+  {
+    "id": "review-240",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 12,
+    "|T|": 0,
+    "|T2|": 0
+  },
+  {
+    "id": "review-241",
+    "eligible": false,
+    "reason": "empty_T",
+    "|D|": 6,
+    "|T|": 0,
+    "|T2|": 0
+  }
+]
