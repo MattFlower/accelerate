@@ -1,0 +1,112 @@
+[
+  {
+    "caseId": "review-163",
+    "base": "07966df13af9757aa1ed7ef7161f72a95cf54e43",
+    "head": "52bd38fccfb14008b1c7205f076b17c5d4570da4",
+    "entry": {
+      "slice": "routes",
+      "key": "/worker/pair/claim",
+      "change": "added",
+      "path": "src/server/workers.ts"
+    }
+  },
+  {
+    "caseId": "review-178",
+    "base": "73e6f3ba6d3b785b1ff9ecc32c7b3b448ad84f00",
+    "head": "1989445c641c560e42d0a44cbc07b9986d3f1160",
+    "entry": {
+      "slice": "ci",
+      "key": "job:.github/workflows/ci.yml#check",
+      "change": "modified",
+      "path": ".github/workflows/ci.yml"
+    }
+  },
+  {
+    "caseId": "review-163",
+    "base": "07966df13af9757aa1ed7ef7161f72a95cf54e43",
+    "head": "52bd38fccfb14008b1c7205f076b17c5d4570da4",
+    "entry": {
+      "slice": "routes",
+      "key": "/api/workers",
+      "change": "added",
+      "path": "src/server/http.ts"
+    }
+  },
+  {
+    "caseId": "review-145",
+    "base": "af76c2be1c63479c33d43ebb9beb184c7651a71e",
+    "head": "13a7b2e1742d8f0ac1d6cab08146deae65a032f9",
+    "entry": {
+      "slice": "config",
+      "key": "gateExecutor",
+      "change": "added",
+      "path": "src/config.ts"
+    }
+  },
+  {
+    "caseId": "review-134",
+    "base": "ea28c5b76faf0c562208c4c3d999b95e5eb4f4a2",
+    "head": "835fae66255eee251d94031b95f662cc5a3c98e2",
+    "entry": {
+      "slice": "schema",
+      "key": "alter-table:review_rounds_next",
+      "change": "added",
+      "path": "src/db/migrations/20261010T044322-conflict-rounds.sql"
+    }
+  },
+  {
+    "caseId": "review-166",
+    "base": "ead8155c9880508b07669fba33a30b2eba4dd7b2",
+    "head": "67d65e5b9cb88535929f30547c9969138f25b32b",
+    "entry": {
+      "slice": "schema",
+      "key": "create-index:gate_jobs_queue",
+      "change": "added",
+      "path": "src/db/migrations/20261016T194809-gate-jobs.sql"
+    }
+  },
+  {
+    "caseId": "review-238",
+    "base": "a177dc893f6b5f3fa4031e512aa0e5e51a9e6705",
+    "head": "45f276cf2fa6dc3bc24788c8bf9a1166daea273b",
+    "entry": {
+      "slice": "schema",
+      "key": "alter-table:failure_observations",
+      "change": "added",
+      "path": "src/db/migrations/20261029T072309-failure-observation-sources.sql"
+    }
+  },
+  {
+    "caseId": "review-161",
+    "base": "07966df13af9757aa1ed7ef7161f72a95cf54e43",
+    "head": "e9462233e73540e8498977355e53fb25345e2407",
+    "entry": {
+      "slice": "routes",
+      "key": "/api/workers/:name/revoke",
+      "change": "added",
+      "path": "src/server/http.ts"
+    }
+  },
+  {
+    "caseId": "review-166",
+    "base": "ead8155c9880508b07669fba33a30b2eba4dd7b2",
+    "head": "67d65e5b9cb88535929f30547c9969138f25b32b",
+    "entry": {
+      "slice": "schema",
+      "key": "create-table:gate_jobs",
+      "change": "added",
+      "path": "src/db/migrations/20261016T194809-gate-jobs.sql"
+    }
+  },
+  {
+    "caseId": "review-163",
+    "base": "07966df13af9757aa1ed7ef7161f72a95cf54e43",
+    "head": "52bd38fccfb14008b1c7205f076b17c5d4570da4",
+    "entry": {
+      "slice": "routes",
+      "key": "/api/workers/:name/revoke",
+      "change": "added",
+      "path": "src/server/http.ts"
+    }
+  }
+]

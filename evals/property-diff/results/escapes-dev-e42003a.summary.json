@@ -1,0 +1,50 @@
+{
+  "n": 51,
+  "nonEmpty": 21,
+  "rate": 0.4117647058823529,
+  "wilson95": [
+    0.2875439511777942,
+    0.5483466289856466
+  ],
+  "perPr": {
+    "units": 42,
+    "nonEmpty": 16,
+    "rate": 0.38095238095238093,
+    "wilson95": [
+      0.24999725676014697,
+      0.5318595984962604
+    ]
+  },
+  "perSlice": {
+    "deps": 0,
+    "ci": 1,
+    "env": 1,
+    "schema": 14,
+    "routes": 3,
+    "cli": 0,
+    "config": 9
+  },
+  "entriesPerNonEmptyCase": {
+    "median": 1,
+    "p90": 5
+  },
+  "exports": {
+    "cases": 35,
+    "moves": 3
+  },
+  "p3": {
+    "validFix": 51,
+    "fixTouchesProperty": 15,
+    "fixSameKey": 1
+  },
+  "notChecked": {
+    "deps": 0,
+    "ci": 0,
+    "env": 0,
+    "schema": 0,
+    "routes": 0,
+    "cli": 0,
+    "config": 0,
+    "exports": 0
+  }
+}
