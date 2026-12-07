@@ -77,7 +77,7 @@ authentication, SQL, deserialization, crypto, or a shell or `eval` call may carr
 a line like `⚑ check this for security (line 42): …`. The page shows the same
 question to the reviewer at that line. Look at the spot yourself (see "Security
 cues" below). The header of `review.txt` also lists **signals**: facts the CLI computed from
-git history and file paths (see "Signals" below; read it before you choose
+the diff, git history and file paths (see "Signals" below; read it before you choose
 `risk.level`), and a **blast radius**: for each function or type the change
 defines, edits, or removes, where its name appears elsewhere at head (see
 "Blast radius" below). Open surrounding source when a hunk doesn't make sense
@@ -395,16 +395,17 @@ each `⚑` in `review.txt`:
 ### Signals
 
 The page shows a short "From git" list under the title, and `review.txt` lists the
-same rows in its header. They're computed by `collect` from git history and file
-paths only, never from the PR title or description or from the commit messages
+same rows in its header. They're computed by `collect` from the diff, git history
+and file paths, never from the PR title or description or from the commit messages
 under review, so what the author wrote can't steer them. Each row has a tag:
-**verified** (git history or paths; history rows show the command that reproduces
+**verified** (the diff, git history or paths; history rows show the command that reproduces
 them) or **author text** (counted from git but classified by earlier commit
 wording, such as "fix-style commits"). They cover: an author with no earlier
 commits to some of the changed files, files mostly written by someone else, files
 with repeated recent fixes, changes spread across many directories, paths named
-for auth, secrets, money, migrations, or deploy, and source changes with no test
-file. A row appears only when it says something, and there is no score.
+for auth, secrets, money, migrations, or deploy, source changes with no test
+file, and existing test files with lines removed or rewritten. A row appears
+only when it says something, and there is no score.
 
 - You can't edit them, and there's no recap field for them. Don't restate them.
 - Use them to calibrate `risk.level` and the order of `focus`: a first-time
@@ -416,8 +417,12 @@ file. A row appears only when it says something, and there is no score.
   back until the reviewer's pass is done, which is the right place for a
   disagreement: it's your conclusion.
 - A "path names suggest…" row is a name match only, not a finding about the code.
+- Open the hunks in each listed existing test file. If an assertion, expected
+  value, or fixture got looser or was removed, raise it as a `focus` stop or a
+  check and say whether the request asked for it. Quote the before and after
+  lines before calling a changed test "weakened".
 - Your own `risk.why` is shown tagged **inference**.
-- Signals are left out, with a note, on a shallow clone or when history can't be
+- History signals are left out, with a note, on a shallow clone or when history can't be
   read in time. Don't fill the gap by guessing.
 
 ### Blast radius

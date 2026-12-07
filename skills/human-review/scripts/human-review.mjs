@@ -601,6 +601,36 @@ function historySignals(root, files, { baseSha, logRange, worktree, redact }) {
   if (code.length && !files.some((f) => isTestPath(f.path)) && repoHasTests())
     out.items.push({ id: "tests", tag: "verified", via: "file paths", text: `No test file changed alongside ${code.length} source file${code.length === 1 ? "" : "s"}.` });
 
+  const testEdits = [];
+  for (const f of existing) {
+    if (!isTestPath(f.oldPath) && !isTestPath(f.path)) continue;
+    let deleted = 0;
+    let substantive = 0;
+    for (const hunk of f.hunks) {
+      for (const line of hunk.lines) {
+        if (line.t !== "-") continue;
+        const content = line.s.trim();
+        if (content === REDACTED) continue;
+        deleted++;
+        if (/^[\[\]{}()<>,;:.'"`\s]*$/.test(content) || content.startsWith("import ") ||
+            /^export\s+(?:type\s+)?(?:\{[^}]*\}|\*(?:\s+as\s+\S+)?)\s*from\b/.test(content)) continue;
+        substantive++;
+      }
+    }
+    if (substantive) testEdits.push({ path: f.path, deleted, substantive });
+  }
+  if (testEdits.length) {
+    testEdits.sort((a, b) => b.substantive - a.substantive);
+    out.items.push({
+      id: "test-edits",
+      tag: "verified",
+      via: "the diff",
+      text: `Changed lines in ${testEdits.length} existing test file${testEdits.length === 1 ? "" : "s"}: assertions, expected values or fixtures may have moved.`,
+      files: shortList(testEdits.map((f) => f.path), 4),
+      counts: testEdits,
+    });
+  }
+
   // ── from history
   if (!existing.length || !baseSha) return out; // nothing earlier to read (or the base is the empty tree)
   const noHistory = (why) => out.notes.push(`History signals left out: ${why}.`);
