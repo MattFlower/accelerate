@@ -15,10 +15,11 @@ The page leads with the shape of the change, then drops into the code:
 - **What I need from you**: the kind of feedback the author wants (a decision,
   a second opinion on one area, a check that couldn't be run), right under the
   brief, plus what the tests cover and what they don't.
-- **From git**: a few checkable facts computed from history and file paths
+- **From git**: a few checkable facts computed from the diff, history and file paths
   (an author new to the changed files, files mostly written by someone else,
   repeated recent fixes, changes spread across many directories, paths named
-  for auth or migrations). Each is tagged *verified*, *author text*, or
+  for auth or migrations, and existing tests with lines removed or rewritten).
+  Each is tagged *verified*, *author text*, or
   *inference*, and history-based rows show the command that reproduces them. Never a score, and
   never read from the PR description.
 - **Footprint bar**: where the weight of the change sits, concern by concern,
