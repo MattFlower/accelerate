@@ -8,7 +8,7 @@
     {
       "name": "accelerate",
       "source": "./",
-      "description": "human-review: turn a branch, PR, or uncommitted work into a self-contained HTML page a person can review in minutes."
+      "description": "human-review: turn a branch, PR, or uncommitted work into a self-contained HTML page a person can review in minutes. change-review: find the defects in a worktree's change before a pull request, with independent reviewers and a check, in a report an agent can act on."
     }
   ]
 }
