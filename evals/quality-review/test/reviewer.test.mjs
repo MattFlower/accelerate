@@ -86,8 +86,8 @@ for (const runtime of ['codex', 'claude']) {
     assert.equal(result.instructionFilesChanged.length, 3);
     const prefix = join(f.outDir, `test-1.${runtime}.s1`);
     assert.deepEqual(result.tokens, runtime === 'codex'
-      ? { input: 100, cachedInput: 0, cacheCreation: null, output: 20 }
-      : { input: null, cachedInput: null, cacheCreation: null, output: null });
+      ? { input: 100, cachedInput: 0, cacheCreation: null, output: 20, reasoningOutput: null }
+      : { input: null, cachedInput: null, cacheCreation: null, output: null, reasoningOutput: null });
     assert.equal(new Date(result.startedAt).toISOString(), result.startedAt);
     assert.deepEqual(JSON.parse(readFileSync(prefix + '.json')), result);
     assert.match(readFileSync(prefix + '.stderr', 'utf8'), /fake stderr/);
@@ -107,7 +107,7 @@ for (const runtime of ['codex', 'claude']) {
     assert.equal(r.okWithStopFlag, false);
     if (mode !== 'finding') assert.equal(typeof r.error, 'string');
     if (mode === 'exit') assert.equal(r.exitCode, 7);
-    if (mode === 'hang') assert.deepEqual(r.tokens, { input: null, cachedInput: null, cacheCreation: null, output: null });
+    if (mode === 'hang') assert.deepEqual(r.tokens, { input: null, cachedInput: null, cacheCreation: null, output: null, reasoningOutput: null });
   });
 }
 test('future history refuses before fake launch', async t => {
@@ -167,18 +167,31 @@ test('Codex sums usage across completed turns and preserves reported zero', () =
   const { tokens } = parseTranscript(`{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":20}}
 {"type":"turn.completed","usage":{"input_tokens":50,"output_tokens":10,"cache_creation_input_tokens":12}}
 {"type":"turn.failed","usage":{"input_tokens":500}}`, 'codex');
-  assert.deepEqual(tokens, { input: 150, cachedInput: 0, cacheCreation: null, output: 30 });
+  assert.deepEqual(tokens, { input: 150, cachedInput: 0, cacheCreation: null, output: 30, reasoningOutput: null });
+});
+
+test('Codex parses usage reported by codex-cli 0.173.0', () => {
+  const { tokens } = parseTranscript('{"type":"turn.completed","usage":{"input_tokens":890124,"cached_input_tokens":819328,"cache_write_input_tokens":0,"output_tokens":12876,"reasoning_output_tokens":2046}}', 'codex');
+  assert.deepEqual(tokens, {
+    input: 890124, cachedInput: 819328, cacheCreation: 0, output: 12876, reasoningOutput: 2046,
+  });
+});
+
+test('Codex sums cache writes and reasoning output across completed turns', () => {
+  const { tokens } = parseTranscript(`{"type":"turn.completed","usage":{"cache_write_input_tokens":12,"reasoning_output_tokens":3}}
+{"type":"turn.completed","usage":{"cache_write_input_tokens":8,"reasoning_output_tokens":7}}`, 'codex');
+  assert.deepEqual(tokens, { input: null, cachedInput: null, cacheCreation: 20, output: null, reasoningOutput: 10 });
 });
 
 test('Claude sums result usage including cache reads and writes', () => {
   const { tokens } = parseTranscript(`{"type":"result","usage":{"input_tokens":10,"cache_read_input_tokens":80,"cache_creation_input_tokens":50,"output_tokens":5}}
 {"type":"assistant","message":{"usage":{"input_tokens":100}}}
 {"type":"result","usage":{"input_tokens":5,"cache_read_input_tokens":20,"output_tokens":10}}`, 'claude');
-  assert.deepEqual(tokens, { input: 15, cachedInput: 100, cacheCreation: 50, output: 15 });
+  assert.deepEqual(tokens, { input: 15, cachedInput: 100, cacheCreation: 50, output: 15, reasoningOutput: null });
 });
 
 test('unreported and invalid token counts remain null', () => {
-  const absent = { input: null, cachedInput: null, cacheCreation: null, output: null };
+  const absent = { input: null, cachedInput: null, cacheCreation: null, output: null, reasoningOutput: null };
   assert.deepEqual(parseTranscript('{"type":"turn.completed"}', 'codex').tokens, absent);
   const nan = JSON.stringify({ type: 'result', usage: { input_tokens: NaN } });
   const invalid = '{"type":"result","usage":{"cache_read_input_tokens":-1,"cache_creation_input_tokens":1e999,"output_tokens":-2}}';

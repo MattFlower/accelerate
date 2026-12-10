@@ -2,7 +2,7 @@ import { basename, resolve } from 'node:path';
 import { judgedMetrics, secretsForAuth, targetOf } from './judge.mjs';
 import { readInputs } from './judge-trials.mjs';
 
-const tokenFields = ['input', 'cachedInput', 'cacheCreation', 'output'];
+const tokenFields = ['input', 'cachedInput', 'cacheCreation', 'output', 'reasoningOutput'];
 
 function sum(trials, getValue) {
   let total = 0;

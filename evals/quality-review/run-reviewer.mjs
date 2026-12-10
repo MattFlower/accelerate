@@ -48,7 +48,7 @@ export function validateFindings(value, droppedField = 'off') {
   // limitless src/pipeline/schemas.ts:133–136 clamps confidence after parsing.
   return value.findings.map(f => ({ ...f, confidence: Math.min(1, Math.max(0, f.confidence)) }));
 }
-const emptyTokens = () => ({ input: null, cachedInput: null, cacheCreation: null, output: null });
+const emptyTokens = () => ({ input: null, cachedInput: null, cacheCreation: null, output: null, reasoningOutput: null });
 
 export function parseTranscript(stdout, runtime) {
   const toolCalls = {}, seen = new Set();
@@ -75,7 +75,9 @@ export function parseTranscript(stdout, runtime) {
       if (e.type === 'turn.completed') {
         addTokens('input', e.usage?.input_tokens);
         addTokens('cachedInput', e.usage?.cached_input_tokens);
+        addTokens('cacheCreation', e.usage?.cache_write_input_tokens);
         addTokens('output', e.usage?.output_tokens);
+        addTokens('reasoningOutput', e.usage?.reasoning_output_tokens);
       }
       observeStop(e.stop_reason);
       if (typeof e.model === 'string') modelReported = e.model;

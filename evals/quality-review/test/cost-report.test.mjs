@@ -25,8 +25,8 @@ test('cost report uses cached judgments and reports per-arm totals and launch or
   }
   const start = day => `2026-01-0${day}T00:00:00.000Z`;
   const common = { caseId: item.id, modelRequested: 'reviewer', effortRequested: 'high', status: 'ok', findings: [finding] };
-  const paid = { ...common, runtime: 'claude', cost: 0.25, tokens: { input: 10, cachedInput: 50, cacheCreation: 20, output: 5 } };
-  const subscription = { ...common, runtime: 'codex', cost: null, tokens: { input: 100, cachedInput: 0, cacheCreation: null, output: 20 } };
+  const paid = { ...common, runtime: 'claude', cost: 0.25, tokens: { input: 10, cachedInput: 50, cacheCreation: 20, output: 5, reasoningOutput: null } };
+  const subscription = { ...common, runtime: 'codex', cost: null, tokens: { input: 100, cachedInput: 0, cacheCreation: 0, output: 20, reasoningOutput: 4 } };
   function writeTrials(dir, trials) {
     writeFileSync(join(dir, 'trials.jsonl'), trials.map(trial => JSON.stringify(trial)).join('\n') + '\n');
   }
@@ -51,8 +51,8 @@ test('cost report uses cached judgments and reports per-arm totals and launch or
   });
   assert.deepEqual(claudeReport, {
     arm: 'claude-arm', runtime: 'claude', modelRequested: 'reviewer', effortRequested: 'high', trials: 2, okTrials: 2,
-    cost: 0.5, tokens: { input: 20, cachedInput: 100, cacheCreation: 40, output: 10 }, caught: 1, unjudged: 1,
-    usdPerCaught: 0.5, tokensPerCaught: { input: 20, cachedInput: 100, cacheCreation: 40, output: 10 },
+    cost: 0.5, tokens: { input: 20, cachedInput: 100, cacheCreation: 40, output: 10, reasoningOutput: null }, caught: 1, unjudged: 1,
+    usdPerCaught: 0.5, tokensPerCaught: { input: 20, cachedInput: 100, cacheCreation: 40, output: 10, reasoningOutput: null },
     startedAt: { min: start(1), max: start(2) },
   });
   assert.deepEqual(summary, { arms: ['claude-arm', 'codex-arm'], sequentialArms: true });
@@ -60,7 +60,7 @@ test('cost report uses cached judgments and reports per-arm totals and launch or
   writeTrials(codex, [{ ...subscription, findings: [], startedAt: start(2), tokens: { input: 100 } }]);
   const [noCatch, , overlapping] = report();
   assert.equal(noCatch.caught, 0);
-  assert.deepEqual(noCatch.tokens, { input: 100, cachedInput: null, cacheCreation: null, output: null });
-  assert.deepEqual(noCatch.tokensPerCaught, { input: null, cachedInput: null, cacheCreation: null, output: null });
+  assert.deepEqual(noCatch.tokens, { input: 100, cachedInput: null, cacheCreation: null, output: null, reasoningOutput: null });
+  assert.deepEqual(noCatch.tokensPerCaught, { input: null, cachedInput: null, cacheCreation: null, output: null, reasoningOutput: null });
   assert.equal(overlapping.sequentialArms, undefined);
 });

@@ -471,10 +471,13 @@ by requested model and sorted observed names and count trials flagged for extra 
 ### Reviewer cost per caught defect
 
 Trial records include `startedAt`, the UTC launch timestamp, and `tokens` with
-`input`, `cachedInput` (cache reads), `cacheCreation` (cache writes), and `output`.
-Counts sum reported usage across completed Codex turns or Claude result events.
-An unreported field is null, including Codex cache creation. Token fields require
-normalization before comparing runtimes. Codex `input_tokens` already includes
+`input`, `cachedInput` (cache reads), `cacheCreation` (cache writes), `output`, and
+`reasoningOutput`. Counts sum reported usage across completed Codex turns or
+Claude result events. An unreported field is null. Codex reports cache writes as
+`cache_write_input_tokens`, verified on codex-cli 0.173.0. `reasoningOutput` is
+Codex-only and comes from `reasoning_output_tokens`. Whether `output_tokens`
+includes reasoning output is undocumented here, so do not add the two.
+Token fields require normalization before comparing runtimes. Codex `input_tokens` already includes
 `cached_input_tokens`, while Claude `input_tokens` excludes cache reads and writes.
 
 ```sh
