@@ -43,7 +43,7 @@ emit({type:'item.completed',item:{id:'s2',type:'command_execution',command:'git 
 emit({type:'item.started',item:{id:'m1',type:'mcp_tool_call',server:'test',tool:'read'}});
 emit({type:'item.completed',item:{id:'m1',type:'mcp_tool_call',server:'test',tool:'read'}});
 if(mode!=='missing') emit({type:'item.completed',item:{id:'a',type:'agent_message',text:mode==='garbage'?'garbage':JSON.stringify(output)}});
-emit({type:'turn.completed',usage:{}});
+emit({type:'turn.completed',usage:{input_tokens:100,cached_input_tokens:0,output_tokens:20}});
 } else {
 emit({type:'system',subtype:'init',model:'reported-model'});
 emit({type:'assistant',message:{content:[{type:'tool_use',id:'r1',name:'Read',input:{}},{type:'tool_use',id:'g1',name:'Grep',input:{}},{type:'tool_use',id:'r2',name:'Read',input:{}}]}});
@@ -85,6 +85,10 @@ for (const runtime of ['codex', 'claude']) {
     assert.ok(result.instructionManifest.some(e => e.path === '.agents/rules'));
     assert.equal(result.instructionFilesChanged.length, 3);
     const prefix = join(f.outDir, `test-1.${runtime}.s1`);
+    assert.deepEqual(result.tokens, runtime === 'codex'
+      ? { input: 100, cachedInput: 0, cacheCreation: null, output: 20 }
+      : { input: null, cachedInput: null, cacheCreation: null, output: null });
+    assert.equal(new Date(result.startedAt).toISOString(), result.startedAt);
     assert.deepEqual(JSON.parse(readFileSync(prefix + '.json')), result);
     assert.match(readFileSync(prefix + '.stderr', 'utf8'), /fake stderr/);
     assert.match(readFileSync(prefix + '.jsonl', 'utf8'), /result|turn.completed/);
@@ -103,6 +107,7 @@ for (const runtime of ['codex', 'claude']) {
     assert.equal(r.okWithStopFlag, false);
     if (mode !== 'finding') assert.equal(typeof r.error, 'string');
     if (mode === 'exit') assert.equal(r.exitCode, 7);
+    if (mode === 'hang') assert.deepEqual(r.tokens, { input: null, cachedInput: null, cacheCreation: null, output: null });
   });
 }
 test('future history refuses before fake launch', async t => {
@@ -156,6 +161,28 @@ test('parser rejects runtime failures and keeps counts on malformed output', () 
   assert.ok(parseTranscript('{"type":"result","is_error":true,"subtype":"error_max_turns"}', 'claude').error);
   const malformed = parseTranscript('{"type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":"Read"}]}}\ninvalid', 'claude');
   assert.deepEqual(malformed.toolCalls, {Read:1}); assert.match(malformed.error, /Unparseable/);
+});
+
+test('Codex sums usage across completed turns and preserves reported zero', () => {
+  const { tokens } = parseTranscript(`{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":20}}
+{"type":"turn.completed","usage":{"input_tokens":50,"output_tokens":10,"cache_creation_input_tokens":12}}
+{"type":"turn.failed","usage":{"input_tokens":500}}`, 'codex');
+  assert.deepEqual(tokens, { input: 150, cachedInput: 0, cacheCreation: null, output: 30 });
+});
+
+test('Claude sums result usage including cache reads and writes', () => {
+  const { tokens } = parseTranscript(`{"type":"result","usage":{"input_tokens":10,"cache_read_input_tokens":80,"cache_creation_input_tokens":50,"output_tokens":5}}
+{"type":"assistant","message":{"usage":{"input_tokens":100}}}
+{"type":"result","usage":{"input_tokens":5,"cache_read_input_tokens":20,"output_tokens":10}}`, 'claude');
+  assert.deepEqual(tokens, { input: 15, cachedInput: 100, cacheCreation: 50, output: 15 });
+});
+
+test('unreported and invalid token counts remain null', () => {
+  const absent = { input: null, cachedInput: null, cacheCreation: null, output: null };
+  assert.deepEqual(parseTranscript('{"type":"turn.completed"}', 'codex').tokens, absent);
+  const nan = JSON.stringify({ type: 'result', usage: { input_tokens: NaN } });
+  const invalid = '{"type":"result","usage":{"cache_read_input_tokens":-1,"cache_creation_input_tokens":1e999,"output_tokens":-2}}';
+  assert.deepEqual(parseTranscript(`${nan}\n${invalid}`, 'claude').tokens, absent);
 });
 test('schema requires every ported field and checks types, enums and confidence clamp', () => {
   for (const key of Object.keys(finding)) {

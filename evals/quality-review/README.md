@@ -468,6 +468,37 @@ Codex counts top-level and item model fields. A missing per-model cost is null.
 Run `node evals/quality-review/models-report.mjs --trials <dir>` to group trials
 by requested model and sorted observed names and count trials flagged for extra models.
 
+### Reviewer cost per caught defect
+
+Trial records include `startedAt`, the UTC launch timestamp, and `tokens` with
+`input`, `cachedInput` (cache reads), `cacheCreation` (cache writes), and `output`.
+Counts sum reported usage across completed Codex turns or Claude result events.
+An unreported field is null, including Codex cache creation. Token fields require
+normalization before comparing runtimes. Codex `input_tokens` already includes
+`cached_input_tokens`, while Claude `input_tokens` excludes cache reads and writes.
+
+```sh
+node evals/quality-review/cost-report.mjs --cases <file> --judge-cache <dir> \
+  --judges codex:<model>,claude:<model> --trials <arm-a> --trials <arm-b>
+```
+
+Use the same two judge targets and cache as the judged run. Match the judged
+run's `--pass-auth` setting so cache lookups use the same redaction. Each target accepts
+the optional `:effort` suffix used by `judge-trials.mjs`. The script makes zero
+model calls and prints one JSON object per arm, followed by a summary. Each arm
+sums USD cost and tokens across successful reviewer trials. Judge calls are
+excluded from the totals. A missing value in any
+successful trial makes that total null. The report divides each total by the
+caught count from cached judged recall and prints null for ratios with zero
+caught defects. Codex on the ChatGPT plan reports no USD, so compare Codex arms
+by tokens.
+
+Launch ranges include failed trials. The summary lists arms in start order and
+includes `sequentialArms: true` when every trial has a launch timestamp and the
+ranges are disjoint. To counterbalance launch order, interleave arms by case
+(e.g., run A then B on odd cases and B then A on even cases). Note
+`sequentialArms: true` in the write-up if it appears.
+
 ### Dropped candidates arm (A12, default off)
 
 Use `run-trials.mjs --prompt-builder limitless-adversarial --dropped-field on`

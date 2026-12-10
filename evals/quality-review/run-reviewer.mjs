@@ -48,6 +48,8 @@ export function validateFindings(value, droppedField = 'off') {
   // limitless src/pipeline/schemas.ts:133–136 clamps confidence after parsing.
   return value.findings.map(f => ({ ...f, confidence: Math.min(1, Math.max(0, f.confidence)) }));
 }
+const emptyTokens = () => ({ input: null, cachedInput: null, cacheCreation: null, output: null });
+
 export function parseTranscript(stdout, runtime) {
   const toolCalls = {}, seen = new Set();
   const models = new Map(), stopReasons = new Set();
@@ -61,11 +63,20 @@ export function parseTranscript(stdout, runtime) {
     models.set(model, usage);
   }
   let final, modelReported = null, error = null, cost = null;
+  const tokens = emptyTokens();
+  function addTokens(field, value) {
+    if (Number.isInteger(value) && value >= 0) tokens[field] = (tokens[field] ?? 0) + value;
+  }
   const count = (id, name) => { const key = `${name}:${id}`; if (!seen.has(key)) { seen.add(key); toolCalls[name] = (toolCalls[name] ?? 0) + 1; } };
   for (const line of stdout.split('\n').filter(s => s.trim())) {
     let e; try { e = JSON.parse(line); } catch { error = 'Unparseable transcript JSONL'; continue; }
     if (!e || typeof e !== 'object') { error = 'Invalid transcript event'; continue; }
     if (runtime === 'codex') {
+      if (e.type === 'turn.completed') {
+        addTokens('input', e.usage?.input_tokens);
+        addTokens('cachedInput', e.usage?.cached_input_tokens);
+        addTokens('output', e.usage?.output_tokens);
+      }
       observeStop(e.stop_reason);
       if (typeof e.model === 'string') modelReported = e.model;
       observe(e.model, 1);
@@ -97,6 +108,10 @@ export function parseTranscript(stdout, runtime) {
         }
       }
       if (e.type === 'result') {
+        addTokens('input', e.usage?.input_tokens);
+        addTokens('cachedInput', e.usage?.cache_read_input_tokens);
+        addTokens('cacheCreation', e.usage?.cache_creation_input_tokens);
+        addTokens('output', e.usage?.output_tokens);
         observeStop(e.stop_reason);
         if (e.subtype === 'error_max_turns') maxTurns = true;
         if (e.modelUsage && typeof e.modelUsage === 'object' && !Array.isArray(e.modelUsage)) {
@@ -110,7 +125,7 @@ export function parseTranscript(stdout, runtime) {
   }
   const modelsObserved = Object.fromEntries(models);
   const extraModels = Object.keys(modelsObserved).some(model => model !== modelReported);
-  return { toolCalls, modelReported, modelsObserved, extraModels, final, error, cost, stopReasons: [...stopReasons].sort(), maxTurns };
+  return { toolCalls, modelReported, modelsObserved, extraModels, final, error, cost, tokens, stopReasons: [...stopReasons].sort(), maxTurns };
 }
 export async function runReviewer(opts) {
   const { caseId, caseRepo, expectedShas: { base, head }, runtime, model, effort, sample, promptFile, outDir,
@@ -131,7 +146,7 @@ export async function runReviewer(opts) {
       ...(promptMetadata.droppedField === 'on' && { droppedField: 'on' }),
     }),
     instructionManifest: manifest, instructionFilesChanged: changedInstructionFiles(caseRepo), toolCalls: {},
-    cost: null, durationMs: 0, exitCode: null, status: 'error', findings: null, error: null,
+    cost: null, tokens: emptyTokens(), durationMs: 0, exitCode: null, status: 'error', findings: null, error: null,
     stopReasons: [], failureClass: null, refusalSuspected: false, okWithStopFlag: false };
   mkdirSync(outDir, { recursive: true });
   const prefix = join(outDir, `${caseId}.${runtime}.s${sample}`), start = performance.now();
@@ -139,6 +154,7 @@ export async function runReviewer(opts) {
   let timedOut = false, launchError;
   takeCall(opts.budget ?? callBudget());
   await new Promise(done => {
+    record.startedAt = new Date().toISOString();
     const child = spawn(bin, argv, { cwd: caseRepo, env, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
     const timer = setTimeout(() => {
       timedOut = true;
@@ -157,6 +173,7 @@ export async function runReviewer(opts) {
   try {
     const parsed = parseTranscript(stdout.toString('utf8'), runtime);
     record.cost = parsed.cost; record.toolCalls = parsed.toolCalls; record.modelReported = parsed.modelReported;
+    record.tokens = parsed.tokens;
     record.modelsObserved = parsed.modelsObserved; record.extraModels = parsed.extraModels;
     record.stopReasons = parsed.stopReasons;
     maxTurns = parsed.maxTurns;

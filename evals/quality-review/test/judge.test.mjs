@@ -140,6 +140,13 @@ console.log(JSON.stringify(${runtime === 'codex' ? "{type:'item.completed',item:
   const sampleOut = join(root, 'sample');
   const sample = spawnSync(process.execPath, [resolve('evals/quality-review/validation-sample.mjs'), ...args.slice(1), '--out', sampleOut, '--n', '4'], { env, encoding: 'utf8' });
   assert.equal(sample.status, 0, sample.stderr); assert.equal(JSON.parse(readFileSync(sampleOut + '.json')).rows.length, 1);
+  const costArgs = [resolve('evals/quality-review/cost-report.mjs'), '--trials', trialsDir,
+    '--cases', cases, '--judge-cache', cacheDir, '--judges', judges.join(','), '--pass-auth'];
+  const cost = spawnSync(process.execPath, costArgs, { env, encoding: 'utf8' });
+  assert.equal(cost.status, 0, cost.stderr);
+  const arm = JSON.parse(cost.stdout.split('\n')[0]);
+  assert.equal(arm.unjudged, 0);
+  assert.equal(arm.caught, 1);
   const second = spawnSync(process.execPath, args, { env, encoding: 'utf8' });
   assert.equal(second.status, 0, second.stderr);
   assert.equal(JSON.parse(readFileSync(out)).pendingJudgeCalls, 0);
