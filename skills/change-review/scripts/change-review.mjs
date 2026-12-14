@@ -2355,6 +2355,14 @@ function oneReviewerFailed(report) {
 
 const SHOW_ALL = (id) => `\`change-review.mjs show ${id} --all\``;
 
+/**
+ * `text` on one line: each line break, of any kind, a space, and nothing else
+ * changed, so that a file name keeps its spaces.
+ */
+function withoutLineBreaks(text) {
+  return text.split(/[\r\n\v\f\u0085\u2028\u2029]/).join(" ");
+}
+
 /** What a report with nothing to fix or ask about says, in two sentences. */
 function emptyText(report) {
   const followUps = inTier(report, "follow_up").length > 0;
@@ -2417,7 +2425,7 @@ export function reportText(report, all = false) {
       // Named and no more: agents read this too, and tend to fix what they
       // are shown.
       const serious = f.check && seriousIfLeft(f.check) !== null;
-      lines.push(`  ${f.id} ${normalizeWs(f.file)}:${f.line} — ${normalizeWs(f.title)}${serious ? " (serious if left)" : ""}`);
+      lines.push(`  ${f.id} ${withoutLineBreaks(f.file)}:${f.line} — ${normalizeWs(f.title)}${serious ? " (serious if left)" : ""}`);
     }
     lines.push(
       `  \`change-review.mjs follow-up ${report.id} <id>\` shows one in full; add session, ticket, here or discard to choose.`,
@@ -2526,7 +2534,7 @@ export function reportJson(report, all = false) {
     followUps: inTier(report, "follow_up").map((f) => ({
       id: f.id,
       title: normalizeWs(f.title),
-      file: normalizeWs(f.file),
+      file: withoutLineBreaks(f.file),
       line: f.line,
       serious: f.check?.harm === "serious",
     })),
@@ -2743,7 +2751,9 @@ function written(finding, escape, oneLine = false) {
     return oneLine ? escape(lines) : linesOf(lines).map(escape).join("\n");
   };
   let out = `${eachLine(finding.title)}\n\n`;
-  out += finding.line > 0 ? `Where: ${escape(finding.file)}:${finding.line}\n\n` : `Where: ${escape(finding.file)}\n\n`;
+  // A file name on its one line, whatever breaks a reviewer put in it.
+  const file = escape(withoutLineBreaks(finding.file));
+  out += finding.line > 0 ? `Where: ${file}:${finding.line}\n\n` : `Where: ${file}\n\n`;
   out += `${eachLine(finding.failureScenario)}\n`;
   if (finding.check && trim(finding.check.why) !== "") {
     out += `\nChecked against the code: ${eachLine(finding.check.why)}\n`;
