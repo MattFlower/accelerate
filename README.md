@@ -5,7 +5,7 @@ Agent skills for shipping faster without losing track of what's shipping.
 | Skill | What it does |
 | --- | --- |
 | [`human-review`](skills/human-review/) | Turns a branch, PR, or uncommitted work into one self-contained HTML page (annotated diffs, before/after wireframes, data-model and API summaries, a reading order, and a comment loop back to the agent) so a person can review it in minutes. |
-| [`change-review`](skills/change-review/) | Finds the defects in everything a worktree has changed, before a pull request. Two independent reviewers (Claude and Codex, run headless and read-only) report facts, fixed rules withhold what is minor or outside the change, and a checker confirms the rest. The report says what to fix, what to ask you about first, and what was withheld, so an agent can act on it without you reading it first. |
+| [`change-review`](skills/change-review/) | Finds the defects in everything a worktree has changed, before a pull request. Two independent reviewers (Claude and Codex, run headless and read-only) report facts, fixed rules withhold what is minor or outside the change, and a checker confirms the rest. The report says what to fix, what to ask you about first, which older problems to offer you as follow-ups, and what was withheld, so an agent can act on it without you reading it first. |
 
 Each skill is self-contained: everything it needs at runtime is in its folder.
 
