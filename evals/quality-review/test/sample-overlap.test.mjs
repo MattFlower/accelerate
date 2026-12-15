@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { keyFor, secretsForAuth, targetOf } from '../judge.mjs';
+import { keyFor, secretsForAuth, targetOf, wilson } from '../judge.mjs';
 import { main } from '../sample-overlap.mjs';
 
 const targets = ['codex:judge-a', 'claude:judge-b'];
@@ -127,9 +127,22 @@ test('gold buckets share judged recall rules for required, contested, and nonblo
     { id: 'G1', bucket: 'both' }, { id: 'G2', bucket: 'onlyS1' },
     { id: 'G3', bucket: 'onlyS2' }, { id: 'G4', bucket: 'neither' },
   ]);
-  assert.deepEqual(report.summary.goldTotals, { both: 1, onlyS1: 1, onlyS2: 1, neither: 1 });
-  assert.equal(report.summary.singleSampleRecall, 0.5);
-  assert.equal(report.summary.unionOfJudgments, 0.75);
+  const { majorityOfK, ...existingSummary } = report.summary;
+  assert.deepEqual(existingSummary, {
+    pairs: 1,
+    incompleteGroups: 0,
+    identicalPairs: 0,
+    unjudged: 0,
+    all: { mean: 0, median: 0, emptyPairs: 0 },
+    blocking: { mean: 0, median: 0, emptyPairs: 0 },
+    goldTotals: { both: 1, onlyS1: 1, onlyS2: 1, neither: 1 },
+    singleSampleRecall: 0.5,
+    unionOfJudgments: 0.75,
+  });
+  assert.equal(majorityOfK.caught, 1);
+  assert.equal(majorityOfK.total, 4);
+  assert.equal(majorityOfK.rate, 0.25);
+  assert.deepEqual(majorityOfK.wilson95, wilson(1, 4));
 });
 
 test('a missing judge cache entry counts the sample as unjudged and excludes the pair from catch metrics', t => {
@@ -145,6 +158,9 @@ test('a missing judge cache entry counts the sample as unjudged and excludes the
   assert.equal(report.pairs[0].all.overlap, 1);
   assert.deepEqual(report.pairs[0].gold, []);
   assert.equal(report.summary.unionOfJudgments, null);
+  assert.equal(report.summary.majorityOfK.total, 0);
+  assert.equal(report.summary.majorityOfK.rate, null);
+  assert.equal(report.summary.majorityOfK.wilson95, null);
 });
 
 test('missing and failed samples, distinct prompts, and duplicate samples leave groups incomplete', t => {

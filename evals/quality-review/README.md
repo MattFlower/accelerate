@@ -459,6 +459,12 @@ defect to a blocking finding for that sample to catch it. `unionOfJudgments` is
 report-only bookkeeping for the union of per-sample judgments. Limitless arm D
 scores a separately judged merged report.
 
+`majorityOfK` is report-only and outside every pre-registered decision rule.
+For comparison with `/eval-builder`'s caught rule, it counts a required defect
+as caught in more than half of the samples only if both samples catch it (k=2).
+It uses only complete, fully judged k=2 pairs, so its denominator can differ
+from that of per-trial recall.
+
 ### Models observed (sub-call logging)
 
 Trial records include `modelsObserved` with event counts and reported costs in USD for

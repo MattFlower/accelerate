@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readInputs } from './judge-trials.mjs';
 import {
-  cachedJudgment, isBlocking, judgingTrials, redact, requiredGoldDecisions, secretsForAuth, targetOf,
+  cachedJudgment, isBlocking, judgingTrials, redact, requiredGoldDecisions, secretsForAuth, targetOf, wilson,
 } from './judge.mjs';
 
 const MERGE_RULES = { version: 2, window: 10, similarity: 0.7 };
@@ -138,6 +138,15 @@ function overlapReport(trials, cases, judges, cacheDir, secrets) {
       blocking: summarize(pairs.map(pair => pair.blocking.overlap)),
       goldTotals,
       singleSampleRecall: total ? (2 * both + onlyS1 + onlyS2) / (2 * total) : null,
+      majorityOfK: {
+        k: 2,
+        rule: 'caught in more than half of k samples (k=2: both)',
+        caught: both,
+        total,
+        rate: total ? both / total : null,
+        wilson95: wilson(both, total),
+        note: 'gold-level Wilson interval; ignores clustering by case',
+      },
       unionOfJudgments: total ? (both + onlyS1 + onlyS2) / total : null,
     },
     pairs,
