@@ -1771,16 +1771,21 @@ export const STAGES = {
   reading: { claude: [OPUS, "high"] },
   harm: { claude: [HAIKU, "high"] },
 };
-/** Codex runs its own default model, at this effort, in every step. */
-const CODEX_EFFORT = "medium";
+/**
+ * Codex runs this model at this effort in every step, whatever the user's own
+ * Codex default is: in two runs of each it showed more of the known defects
+ * than gpt-6.3-astra, with Fix as clean (references/design.md).
+ */
+const CODEX = ["gpt-6.2-astra", "medium"];
 
-/** The model (`null`: the agent's own default) and effort `agent` runs `stage` with. */
+/** The model and effort `agent` runs `stage` with. */
 export function runSettings(agent, stage) {
   if (agent === "claude") {
     const [model, effort] = STAGES[stage].claude;
     return { model, effort };
   }
-  return { model: null, effort: CODEX_EFFORT };
+  const [model, effort] = CODEX;
+  return { model, effort };
 }
 
 /** The arguments `agent` is started with for `stage`. */
