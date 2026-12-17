@@ -15,6 +15,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -34,6 +35,7 @@ import {
   decide,
   extractJsonObject,
   findOnPath,
+  focusedFixPrompt,
   followUp,
   loadDecisions,
   mayBeFollowUp,
@@ -44,7 +46,13 @@ import {
   parseChecks,
   parsePairs,
   parseReview,
+  parseStandings,
   parseUnifiedDiff,
+  placed,
+  rereviewPrompt,
+  reviewedTree,
+  scopeSince,
+  standingPrompt,
   relativePath,
   reportJson,
   reportMarkdown,
@@ -177,6 +185,7 @@ class Agents {
     writeFileSync(join(root, `${name}.review`), JSON.stringify(review));
     writeFileSync(join(root, `${name}.pairing`), JSON.stringify(pairing));
     if (!existsSync(join(root, `${name}.check`))) {
+      this.standings(name, { findings: [] });
       this.checks(name, { findings: [] });
       this.readings(name, { findings: [] });
       this.harms(name, { findings: [] });
@@ -199,6 +208,7 @@ case "$prompt" in
   else
     cat '${root}/${name}.check'
   fi ;;
+'You are checking whether an edit'*) printf '%s' "$prompt" >> '${root}/${name}.standing-prompt'; printf '%s\\n' "$*" > '${root}/${name}.standing-args'; cat '${root}/${name}.standing' ;;
 'You are helping order'*) printf '%s\\n' "$*" > '${root}/${name}.harm-args'; cat '${root}/${name}.harm' ;;
 'You are helping decide which review findings'*)
   printf '%s' "$prompt" > '${root}/${name}.reading-prompt'
@@ -234,6 +244,11 @@ exit ${code}
       .map((file) => this.read(file));
   }
 
+  /** What `name` answers when it is asked how an earlier review's findings stand. */
+  standings(name, reply) {
+    writeFileSync(join(this.dir, `${name}.standing`), JSON.stringify(reply));
+  }
+
   focused(name, reply) {
     writeFileSync(join(this.dir, `${name}.focused`), JSON.stringify(reply));
   }
@@ -252,6 +267,11 @@ exit ${code}
     writeFileSync(join(this.dir, `${name}.reading-other`), JSON.stringify(reply));
   }
 
+  /** Forget what was kept in `file`, such as the last prompt a stand-in was given. */
+  forget(file) {
+    rmSync(join(this.dir, file), { force: true });
+  }
+
   read(file) {
     try {
       return readFileSync(join(this.dir, file), "utf8");
@@ -266,8 +286,17 @@ exit ${code}
     return { code: ran.status, stdout: ran.stdout, stderr: ran.stderr };
   }
 
-  /** Review `cwd` and return the full saved report, or throw what the review said. */
+  /**
+   * Review the whole change in `cwd`, whatever was reviewed before (most
+   * tests review one scratch repository several times), and return the full
+   * saved report, or throw what the review said.
+   */
   review(cwd, args = []) {
+    return this.reviewAgain(cwd, ["--full", ...args]);
+  }
+
+  /** A review as it is asked for: a re-review where one has gone before. */
+  reviewAgain(cwd, args = []) {
     const ran = this.cli(cwd, ["review", "--json", ...args]);
     const out = JSON.parse(ran.stdout);
     if (!out.ok) throw new Error(out.error);
@@ -457,7 +486,7 @@ describe("prompts", () => {
   test("the checker is asked about findings as listed JSON, keys in order", () => {
     const scope = scopeOf(repository());
     const f = { id: "F1", title: "T", file: "src/lib.rs", line: 20, failureScenario: "S", evidence: "E" };
-    const prompt = checkPrompt(scope, null, [f]);
+    const prompt = checkPrompt(scope, null, null, [f]);
     assert.ok(prompt.startsWith("You are deciding which review findings"));
     assert.ok(
       prompt.includes(
@@ -1612,7 +1641,7 @@ describe("reviews", () => {
 
     // A request can come on standard input, with nothing written to disk.
     const piped = "Make `sync` take --dry-run; $HOME stays as written";
-    assert.equal(agents.cli(repo, ["review", "--request-file", "-"], piped).code, 0);
+    assert.equal(agents.cli(repo, ["review", "--full", "--request-file", "-"], piped).code, 0);
     assert.ok(agents.read("claude.prompt").includes(piped));
 
     // Reports kept elsewhere still take this worktree's lock.
@@ -1669,5 +1698,546 @@ describe("reviews", () => {
     }
     await new Promise((r) => setTimeout(r, 2500));
     assert.ok(!existsSync(marker), "what the agent started was stopped with it");
+  });
+});
+
+// --- Re-review ---
+
+/**
+ * The fix an agent makes after a first review of `repository`: line 20
+ * rewritten and a line added at the end, left uncommitted.
+ */
+function editAfterReview(repo) {
+  const path = join(repo, "src/lib.rs");
+  writeFileSync(path, `${readFileSync(path, "utf8").replace("line twenty\n", "line 20 (twenty)\n")}line 41\n`);
+}
+
+const placedIn = (report) => report.findings.map((f) => [f.title, f.tier]);
+const because = (report) => report.round.fullBecause;
+
+describe("re-review", () => {
+  test("a review after fixing looks only at the fix and answers for the first", () => {
+    const agents = new Agents();
+    const inNew = {
+      title: "New is empty",
+      file: "src/new.rs",
+      line: 1,
+      caused_by_file: "src/new.rs",
+      caused_by_line: 1,
+      failure_scenario: "A caller of new gets nothing.",
+      consequence: "wrong_result",
+      trigger: "normal_use",
+      origin: "introduced",
+      evidence: "fn new() {}",
+      rule: "",
+      security: false,
+    };
+    const first = review([
+      finding("Crash on empty", 3, "crash", "normal_use"),
+      finding("Number lost", 20, "wrong_result", "normal_use"),
+      inNew,
+      finding("Old bug", 35, "data_loss", "normal_use"),
+    ]);
+    const allPaired = {
+      pairs: [
+        { a: "A1", b: "B1" },
+        { a: "A2", b: "B2" },
+        { a: "A3", b: "B3" },
+        { a: "A4", b: "B4" },
+      ],
+    };
+    agents.install("claude", first, allPaired);
+    const holds = (key, cause) => ({ key, holds: "yes", cause, intent: "none" });
+    agents.checks("claude", {
+      findings: [
+        holds("F1", "change"),
+        holds("F2", "change"),
+        { key: "F3", holds: "yes", cause: "change", intent: "stated", quote: "Spell out the numbers.", source: "request" },
+        holds("F4", "before"),
+      ],
+    });
+    const repo = repository();
+    const one = agents.reviewAgain(repo, ["--request", "Spell out the numbers."]);
+    assert.deepEqual(placedIn(one), [
+      ["Crash on empty", "fix"],
+      ["Number lost", "fix"],
+      ["New is empty", "ask"],
+      ["Old bug", "follow_up"],
+    ]);
+    // The first review is of the whole change, says so, and records what it
+    // was of: the uncommitted edit is in no commit.
+    assert.deepEqual([one.round.number, one.round.newFindings, one.round.previous], [1, 3, undefined]);
+    assert.ok(because(one).includes("not been reviewed before"), because(one));
+    const tree = one.reviewedTree;
+    assert.match(tree, /^[0-9a-f]{40,64}$/);
+    const git = (...args) => execFileSync("git", args, { cwd: repo, encoding: "utf8" });
+    assert.ok(git("show", `${tree}:src/lib.rs`).includes("line three\n"));
+    // Nothing of the user's was touched to record it.
+    assert.equal(git("status", "--porcelain"), " M src/lib.rs\n?? scratch.txt\n");
+    assert.equal(git("stash", "list"), "");
+
+    editAfterReview(repo);
+    // The reviewers now find one thing in the fix, and two things in what the
+    // first review already covered.
+    const second = review([
+      {
+        title: "The fix dropped the word",
+        file: "src/lib.rs",
+        line: 20,
+        caused_by_file: "src/lib.rs",
+        caused_by_line: 20,
+        failure_scenario: "A reader of words gets digits again.",
+        consequence: "wrong_result",
+        trigger: "normal_use",
+        origin: "introduced",
+        evidence: "line 20 (twenty)",
+        rule: "",
+        security: false,
+      },
+      finding("Line three is wrong too", 3, "data_loss", "normal_use"),
+      finding("Another old bug", 30, "data_loss", "normal_use"),
+    ]);
+    agents.install("claude", second, allPaired);
+    agents.checks("claude", { findings: [holds("F1", "change"), holds("F2", "change"), holds("F3", "change")] });
+    agents.standings("claude", {
+      findings: [
+        { key: "F1", standing: "still_present", why: "An empty file still crashes." },
+        { key: "F2", standing: "resolved", quote: "line 20 (twenty)", source: "src/lib.rs:20", why: "The number is back." },
+        // Nobody asked about this one: its file was not edited.
+        { key: "F3", standing: "resolved", quote: "fn new() {}", source: "src/new.rs:1" },
+      ],
+    });
+    agents.forget("claude.prompt");
+    // Asked for the same way, with no request: it is the same change.
+    const two = agents.reviewAgain(repo);
+    assert.equal(two.request, "Spell out the numbers.");
+    assert.deepEqual(placedIn(two), [
+      ["Crash on empty", "fix"],
+      ["The fix dropped the word", "fix"],
+      ["New is empty", "ask"],
+      ["Old bug", "follow_up"],
+      ["Line three is wrong too", "withheld"],
+      ["Another old bug", "withheld"],
+      ["Number lost", "withheld"],
+    ]);
+    const standing = (report, title) => {
+      const carried = report.findings.find((f) => f.title === title).carried;
+      return carried === undefined ? null : [carried.standing, carried.id];
+    };
+    assert.deepEqual(standing(two, "Crash on empty"), ["still_present", "F1"]);
+    assert.deepEqual(standing(two, "Number lost"), ["resolved", "F2"]);
+    // Not asked about, so not resolved on anyone's word; and it keeps what
+    // the first check quoted.
+    assert.deepEqual(standing(two, "New is empty"), ["unchanged", "F3"]);
+    assert.equal(two.findings[2].check.quote, "Spell out the numbers.");
+    assert.deepEqual(standing(two, "Old bug"), ["unchanged", "F4"]);
+    assert.equal(standing(two, "The fix dropped the word"), null);
+    assert.deepEqual(withheldCounts(two), [
+      ["resolved", 1],
+      ["outside_fix", 2],
+    ]);
+    // What the round did: the growth of the change, in numbers.
+    assert.deepEqual(two.round, {
+      number: 2,
+      previous: one.id,
+      fixFiles: 1,
+      fixAdditions: 2,
+      fixDeletions: 1,
+      resolved: 1,
+      stillOpen: 2,
+      newFindings: 1,
+    });
+    // The whole change is still what the report is of.
+    assert.deepEqual([two.filesChanged, two.base], [3, one.base]);
+    assert.equal(two.checker, "Claude");
+
+    // Reviewers were shown the edit alone, and told what is already known.
+    const asked = agents.read("claude.prompt");
+    assert.ok(asked.startsWith("You are an adversarial code reviewer."));
+    assert.ok(asked.includes("# A re-review: only what was edited since the last review"), asked);
+    assert.ok(asked.includes("   20 +line 20 (twenty)\n") && asked.includes("      -line twenty\n"), asked);
+    assert.ok(!asked.includes("line three") && !asked.includes("fn new()"), asked);
+    assert.ok(asked.includes("> - Crash on empty (src/lib.rs:3)\n"), asked);
+    assert.ok(asked.includes(`\`git diff ${tree.slice(0, 12)}\``), asked);
+    assert.ok(asked.includes("> Spell out the numbers."));
+    // The checker was asked how the earlier findings stand only where the
+    // edit touched their file, at the check's model and effort.
+    const stood = agents.read("claude.standing-prompt");
+    assert.ok(stood.startsWith("You are checking whether an edit"), stood);
+    assert.ok(stood.includes("Crash on empty") && stood.includes("Number lost"), stood);
+    assert.ok(!stood.includes("New is empty") && !stood.includes("Old bug"), stood);
+    assert.ok(stood.includes("because the lines it names have changed"));
+    assert.equal(agents.read("claude.standing-args").trim(), agents.read("claude.check-args").trim());
+    // Of the new findings only the one in the fix was checked: what is
+    // outside it is not offered as a follow-up either.
+    const checked = agents.read("claude.check-prompt");
+    assert.ok(checked.includes("The fix dropped the word"), checked);
+    assert.ok(!checked.includes("Line three is wrong too") && !checked.includes("Another old bug"), checked);
+
+    const page = reportMarkdown(two);
+    assert.ok(
+      page.includes(
+        `Re-review (round 2) of what was edited since review ${one.id}: 1 file, +2 -1. Of that review's findings, 1 resolved and 2 still open. 1 new finding.`,
+      ),
+      page,
+    );
+    assert.ok(
+      page.includes(`Still present after the fix (F1 of review ${one.id}): An empty file still crashes. Found by`),
+      page,
+    );
+    assert.ok(page.includes("src/new.rs has not been edited since, so it was not checked again."), page);
+    assert.ok(
+      page.includes("## Resolved since the last review (1)\n\n- Number lost (`src/lib.rs`): The number is back."),
+      page,
+    );
+    // The same is printed, and the agent is given the round and how each
+    // earlier finding stands, without what was resolved.
+    const shown = agents.cli(repo, ["show", "--all"]).stdout;
+    assert.ok(shown.includes(`\nRe-review (round 2) of what was edited since review ${one.id}: 1 file, +2 -1.`), shown);
+    assert.ok(shown.includes("resolved since the last review.\n"), shown);
+    assert.ok(shown.includes("Resolved since the last review (F2 of review"), shown);
+    const given = JSON.parse(agents.cli(repo, ["show", "--json"]).stdout);
+    assert.deepEqual(given.review.round, two.round);
+    assert.deepEqual(
+      given.review.findings.map((f) => [f.title, f.carried?.standing ?? null]),
+      [
+        ["Crash on empty", "still_present"],
+        ["The fix dropped the word", null],
+        ["New is empty", "unchanged"],
+      ],
+    );
+    assert.deepEqual(given.withheld, {
+      "resolved since the last review": 1,
+      "not about what changed since the last review": 2,
+    });
+    assert.ok(given.whatToDo.includes("one the report counts as resolved needs nothing further"), given.whatToDo);
+    assert.ok(two.notes.some((note) => note.includes("This is a re-review") && note.includes("review --full")));
+
+    // The user chooses for the follow-up, under the first review's id.
+    assert.equal(agents.cli(repo, ["follow-up", one.id, "F4", "discard"]).code, 0);
+
+    // With nothing edited since, nobody is run: what was found is carried.
+    agents.forget("claude.prompt");
+    agents.forget("claude.standing-prompt");
+    const three = agents.reviewAgain(repo);
+    assert.equal(agents.read("claude.prompt"), "");
+    assert.equal(agents.read("claude.standing-prompt"), "");
+    assert.deepEqual(three.reviewers, []);
+    const round = three.round;
+    assert.deepEqual(
+      [round.number, round.previous, round.fixFiles, round.resolved, round.stillOpen, round.newFindings],
+      [3, two.id, 0, 0, 3, 0],
+    );
+    assert.deepEqual(placedIn(three), [
+      ["Crash on empty", "fix"],
+      ["The fix dropped the word", "fix"],
+      ["New is empty", "ask"],
+      ["Old bug", "withheld"],
+    ]);
+    assert.equal(three.findings[3].withheldAs, "already_decided");
+    assert.equal(three.findings[0].carried.rounds, 2);
+    assert.ok(three.notes.some((note) => note.includes("Nothing has been edited since review")));
+    assert.ok(reportMarkdown(three).includes("Reviewers: none ran."));
+  });
+
+  test("resolved takes the code that makes it so, and an unanswered finding stays open", () => {
+    const agents = new Agents();
+    const first = review([
+      finding("Crash on empty", 3, "crash", "normal_use"),
+      finding("Number lost", 20, "wrong_result", "normal_use"),
+    ]);
+    const paired = {
+      pairs: [
+        { a: "A1", b: "B1" },
+        { a: "A2", b: "B2" },
+      ],
+    };
+    agents.install("claude", first, paired);
+    const repo = repository();
+    const one = agents.reviewAgain(repo);
+    assert.equal(one.findings.filter((f) => f.tier === "fix").length, 2);
+
+    editAfterReview(repo);
+    agents.install("claude", review([]), NO_PAIRS);
+    // The lines it names changed, and the checker says resolved: without code
+    // that is there to show for it, that is not taken.
+    agents.standings("claude", {
+      findings: [
+        { key: "F2", standing: "resolved", quote: "numbers are parsed again", source: "src/lib.rs:20", why: "Looks handled." },
+      ],
+    });
+    const two = agents.reviewAgain(repo);
+    const fix = two.findings.filter((f) => f.tier === "fix");
+    assert.deepEqual(
+      fix.map((f) => f.carried.standing),
+      ["cannot_tell", "cannot_tell"],
+    );
+    assert.ok(fix[1].carried.why.includes("was not found where it said"), fix[1].carried.why);
+    assert.deepEqual([two.round.resolved, two.round.stillOpen, two.round.newFindings], [0, 2, 0]);
+    // The one nobody answered for is named in a note.
+    assert.ok(
+      two.notes.some((note) => note.includes("One finding from the earlier review was not checked again")),
+      two.notes.join("\n"),
+    );
+    assert.equal(two.checker, "Claude");
+    // On the page, each says it could not be told.
+    assert.ok(reportMarkdown(two).includes("whether it is resolved could not be told: the check did not answer for it."));
+  });
+
+  test("the whole change is reviewed again when the earlier review cannot be followed", () => {
+    const agents = new Agents();
+    agents.install("claude", review([]), NO_PAIRS);
+    agents.install("codex", review([]), NO_PAIRS);
+    const repo = repository();
+    const dir = join(repo, ".change-review");
+
+    const one = agents.reviewAgain(repo);
+    assert.ok(because(one).includes("not been reviewed before"), because(one));
+    assert.ok(agents.read("codex.focused-prompt").includes("The change is everything in this worktree"));
+
+    // Followed, Codex's focused pass is of the edit too.
+    editAfterReview(repo);
+    const two = agents.reviewAgain(repo);
+    assert.equal(because(two), undefined);
+    const focused = agents.read("codex.focused-prompt");
+    assert.ok(focused.startsWith("You are doing one focused pass"), focused);
+    assert.ok(focused.includes(`\`git diff ${one.reviewedTree.slice(0, 12)}\` shows it`), focused);
+    assert.ok(two.focused !== undefined);
+
+    // Asked for.
+    const three = agents.reviewAgain(repo, ["--full"]);
+    assert.ok(because(three).includes("was asked for"), because(three));
+    assert.ok(agents.read("claude.prompt").includes("# The change under review"));
+    assert.ok(reportText(three).includes("\nThe whole change was reviewed: a review of the whole change was asked for.\n"));
+
+    // A review from before reviews recorded what they were of.
+    delete three.reviewedTree;
+    three.createdAtMs += 1;
+    saveReport(dir, three);
+    const four = agents.reviewAgain(repo);
+    assert.ok(because(four).includes("did not record the state"), because(four));
+
+    // The commit it was of is gone from the branch (amended, rebased).
+    sh(repo, "git commit -q --amend -m again");
+    const five = agents.reviewAgain(repo);
+    assert.ok(because(five).includes("no longer in this branch's history"), because(five));
+
+    // Measured against something else.
+    const six = agents.reviewAgain(repo, ["--base", "work"]);
+    assert.ok(because(six).includes("another commit"), because(six));
+    assert.ok(
+      reportMarkdown(six).includes("The whole change was reviewed: the change is measured against another commit"),
+    );
+
+    // The state it was of has been pruned from the repository.
+    const gone = structuredClone(six);
+    gone.reviewedTree = "0".repeat(40);
+    gone.createdAtMs += 1;
+    saveReport(dir, gone);
+    const seven = agents.reviewAgain(repo, ["--base", "work"]);
+    assert.ok(because(seven).includes("no longer in the repository"), because(seven));
+    // What is not a tree's id is never handed to git.
+    gone.reviewedTree = "--output=/tmp/x";
+    gone.createdAtMs += 1000;
+    saveReport(dir, gone);
+    assert.ok(because(agents.reviewAgain(repo, ["--base", "work"])).includes("did not record the state"));
+  });
+
+  test("an old concern restated against the fix is withheld on the reviewed code", () => {
+    const agents = new Agents();
+    const first = review([finding("Number lost", 20, "wrong_result", "normal_use")]);
+    const paired = {
+      pairs: [
+        { a: "A1", b: "B1" },
+        { a: "A2", b: "B2" },
+      ],
+    };
+    agents.install("claude", first, paired);
+    const holds = (key) => ({ key, holds: "yes", cause: "change", intent: "none" });
+    agents.checks("claude", { findings: [holds("F1")] });
+    const repo = repository();
+    const one = agents.reviewAgain(repo);
+    assert.equal(one.findings[0].tier, "fix");
+    // A review of the whole change is not asked what the edit brought.
+    assert.ok(!agents.read("claude.check-prompt").includes("since_review"));
+    assert.equal(one.findings[0].check.sinceReview, "unasked");
+
+    editAfterReview(repo);
+    // Both are pinned to the line the fix rewrote. One was true of that line
+    // as it was reviewed; the other is claimed to be, on code the reviewed
+    // file did not have.
+    const onTheFix = (title) => ({
+      title,
+      file: "src/lib.rs",
+      line: 20,
+      caused_by_file: "src/lib.rs",
+      caused_by_line: 20,
+      failure_scenario: `${title}: a reader gets the wrong thing.`,
+      consequence: "wrong_result",
+      trigger: "normal_use",
+      origin: "introduced",
+      evidence: "line 20 (twenty)",
+      rule: "",
+      security: false,
+    });
+    agents.install("claude", review([onTheFix("Twenty has no unit"), onTheFix("Digits and words mixed")]), paired);
+    const before = (key, quote) => ({
+      key,
+      holds: "yes",
+      cause: "change",
+      intent: "none",
+      since_review: "there_before",
+      reviewed_quote: quote,
+      reviewed_source: "src/lib.rs:20",
+    });
+    agents.checks("claude", {
+      findings: [before("F1", "line 19\nline twenty\nline 21"), before("F2", "line 20 (twenty)")],
+    });
+    agents.standings("claude", { findings: [{ key: "F1", standing: "still_present", why: "Still lost." }] });
+    const two = agents.reviewAgain(repo);
+    assert.ok(agents.read("claude.check-prompt").includes(`\`git show ${one.reviewedTree.slice(0, 12)}:<path>\``));
+    const found = (title) => two.findings.find((f) => f.title === title);
+    const restated = found("Twenty has no unit");
+    assert.deepEqual([restated.tier, restated.withheldAs], ["withheld", "outside_fix"]);
+    assert.ok(restated.why.includes("when it was last reviewed"), restated.why);
+    assert.equal(restated.check.reviewedFound, true);
+    // Said to be older, on code the reviewed file never had: it stays.
+    const fresh = found("Digits and words mixed");
+    assert.equal(fresh.tier, "fix");
+    assert.equal(fresh.check.reviewedFound, false);
+    assert.equal(two.round.newFindings, 1);
+  });
+
+  test("a re-review follows this worktree's review and never another worktree's", () => {
+    const agents = new Agents();
+    agents.install("claude", review([]), NO_PAIRS);
+    const repo = repository();
+    // A second worktree of the same repository, with a change of its own.
+    const other = join(scratch("cr-worktree-"), "other");
+    sh(repo, `git worktree add -q -b other '${other}' main`);
+    writeFileSync(join(other, "src/lib.rs"), lines40.replace("line 5\n", "line five\n"));
+    const run = (cwd, ...args) => {
+      const ran = agents.cli(cwd, ["review", "--json", ...args]);
+      const out = JSON.parse(ran.stdout);
+      assert.ok(out.ok, ran.stdout);
+      return out.review;
+    };
+
+    // Each worktree keeps its reports in its own folder.
+    const mine = run(repo);
+    const theirs = run(other);
+    assert.ok(mine.round.fullBecause.includes("not been reviewed before"));
+    assert.ok(theirs.round.fullBecause.includes("not been reviewed before"));
+    assert.deepEqual(
+      [existsSync(join(repo, ".change-review", `${mine.id}.json`)), existsSync(join(repo, ".change-review", `${theirs.id}.json`))],
+      [true, false],
+    );
+    assert.ok(existsSync(join(other, ".change-review", `${theirs.id}.json`)));
+    // The other worktree's review is newer, and is not the one followed.
+    editAfterReview(repo);
+    const again = run(repo);
+    assert.deepEqual([again.round.previous, again.round.fixFiles], [mine.id, 1]);
+
+    // In one folder for both (`--out`), each still follows its own.
+    const shared = scratch("cr-shared-");
+    const a = run(repo, "--out", shared);
+    assert.ok(a.round.fullBecause.includes("not been reviewed before"));
+    const b = run(other, "--out", shared);
+    assert.ok(b.round.fullBecause.includes("not been reviewed before"), JSON.stringify(b.round));
+    assert.equal(run(repo, "--out", shared).round.previous, a.id);
+    writeFileSync(join(other, "src/lib.rs"), lines40.replace("line 5\n", "line 5 (five)\n"));
+    const b2 = run(other, "--out", shared);
+    assert.deepEqual([b2.round.previous, b2.round.fixFiles], [b.id, 1]);
+    assert.equal(latestReport(shared, other).id, b2.id);
+  });
+
+  test("what a review was of is the tracked files as they are, and the edit since is measured from it", () => {
+    const repo = repository();
+    const index = readFileSync(join(repo, ".git/index"));
+    const tree = reviewedTree(repo);
+    assert.match(tree, /^[0-9a-f]{40,64}$/);
+    // The user's own index is as it was.
+    assert.deepEqual(readFileSync(join(repo, ".git/index")), index);
+    const scope = scopeOf(repo);
+    assert.equal(scope.since, null);
+    assert.deepEqual(scopeSince(scope, tree).files, []);
+    editAfterReview(repo);
+    const fix = scopeSince(scopeOf(repo), tree);
+    assert.equal(fix.since, tree);
+    assert.deepEqual(
+      fix.files.map((f) => [f.path, f.additions, f.deletions]),
+      [["src/lib.rs", 2, 1]],
+    );
+    // The edit's lines alone count as written; the change's other files are not in it.
+    assert.deepEqual([fix.writes("src/lib.rs", 20), fix.writes("src/lib.rs", 3), fix.hasFile("src/new.rs")], [true, false, false]);
+    assert.ok(fix.hasFile("src/lib.rs"));
+    assert.equal(reviewedTree(scratch("cr-no-repo-")), null);
+  });
+
+  test("the prompts of a re-review name the tree, and the checker's answers are read leniently", () => {
+    const repo = repository();
+    const tree = reviewedTree(repo);
+    editAfterReview(repo);
+    const scope = scopeOf(repo);
+    const fix = scopeSince(scope, tree);
+    const short = tree.slice(0, 12);
+    const f = { id: "F1", title: "Number\nlost", file: "src/lib.rs", line: 20, failureScenario: "It is lost.", evidence: "line twenty" };
+    // With nothing known, nothing is listed.
+    assert.ok(!rereviewPrompt(scope, fix, null, []).includes("What the earlier review found"));
+    const again = rereviewPrompt(scope, fix, "Spell them out.", [f]);
+    assert.ok(again.includes("> - Number lost (src/lib.rs:20)\n"), again);
+    assert.ok(again.includes("# The edit under review\n\nEverything edited in this worktree since the last review: 1 files, 2 lines added, 1 removed."), again);
+    const focused = focusedFixPrompt(scope, fix, [f]);
+    assert.ok(focused.startsWith("You are doing one focused pass over a code change, not a general review."));
+    assert.ok(focused.includes("> - Number lost (src/lib.rs:20)\n\nLook for exactly two things"), focused);
+    const standing = standingPrompt(scope, fix, [f]);
+    assert.ok(standing.startsWith("You are checking whether an edit to a code change dealt with"));
+    assert.ok(standing.includes(`\`git show ${short}:<path>\` shows a file as it was when the findings were made`));
+    assert.ok(standing.includes('"key": "F1", "standing": ""'));
+    const check = checkPrompt(scope, fix, null, [f]);
+    assert.ok(check.startsWith("You are deciding which review findings"));
+    assert.ok(check.includes(`as it stood at tree ${short}, and has been edited since`), check);
+    assert.ok(check.includes('"since_review": "", "reviewed_quote": "", "reviewed_source": ""'));
+    assert.ok(!checkPrompt(scope, null, null, [f]).includes("fourth question"));
+
+    const standings = parseStandings(
+      JSON.stringify({
+        findings: [
+          { key: "F1", standing: "Fixed", quote: ["a", "b"], source: null },
+          { key: "F2", standing: "still open" },
+          { key: "F3", standing: "who knows" },
+          { key: "F4", standing: "unchanged" },
+        ],
+      }),
+    );
+    assert.deepEqual(
+      standings.map((a) => [a.key, a.standing, a.quote, a.source]),
+      [
+        ["F1", "resolved", "a\nb", ""],
+        ["F2", "still_present", "", ""],
+        ["F3", "cannot_tell", "", ""],
+        ["F4", "unchanged", "", ""],
+      ],
+    );
+    assert.throws(() => parseStandings('{"standing": []}'), /no list of findings/);
+
+    const checks = parseChecks(
+      JSON.stringify({
+        findings: [
+          { key: "f1", holds: "yes", cause: "change", since_review: "There Before", reviewed_quote: "line twenty", reviewed_source: "src/lib.rs:20" },
+          { key: "F2", holds: "yes", cause: "change" },
+        ],
+      }),
+    );
+    const older = checks.get("F1");
+    assert.deepEqual([older.sinceReview, older.reviewedQuote, older.reviewedSource, older.reviewedFound], ["there_before", "line twenty", "src/lib.rs:20", false]);
+    assert.equal(checks.get("F2").sinceReview, "unasked");
+    // The checker's word alone withholds nothing: the reviewed code must show it.
+    assert.equal(placed(older)[0], "fix");
+    assert.deepEqual(placed({ ...older, reviewedFound: true }).slice(0, 2), ["withheld", "outside_fix"]);
+    assert.deepEqual(placed({ ...older, cause: "unclear", reviewedFound: true }).slice(0, 2), ["withheld", "outside_fix"]);
+    // Older than the whole change, it is still one for later.
+    assert.equal(placed({ ...older, cause: "before", reviewedFound: true })[0], "follow_up");
+    assert.ok(WITHHELD_AS.includes("outside_fix") && WITHHELD_AS[0] === "resolved");
   });
 });

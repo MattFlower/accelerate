@@ -52,6 +52,30 @@ The report has four parts:
 
 An empty report is a normal result: it means the change is ready.
 
+### Reviewing again after fixing
+
+When the worktree has a saved review of the same change, the next review is a
+**re-review**. A second whole review words everything differently, raises
+fresh small findings all over the change, and the agent fixes those too: that
+is how a change grows with every round. So a re-review:
+
+- looks for new findings only in what was edited since the earlier review. A
+  finding not tied to a line that edit wrote, or one the reviewed code already
+  showed, is counted as not shown;
+- carries forward each finding the earlier review put under Fix or Ask first,
+  with an answer from the checker: **resolved** (it must quote the code that
+  makes it so), **still present**, or **could not be told**. One whose file was
+  not edited is carried forward as it was, unasked. That a finding's lines
+  changed is never taken for an answer;
+- carries the follow-ups forward for you to choose for;
+- says what the round did: the lines the fix added and removed, earlier
+  findings resolved and still open, new findings.
+
+With nothing edited since, no reviewer runs. The whole change is reviewed
+instead, and the report says why, when there is no earlier review of it, after
+a rebase or an amended commit, when it is measured against another base, or
+when asked with `--full`.
+
 The design aims at two failures of handing review findings straight to an
 agent: fixes for things the change did not cause, which make the change (and
 the codebase) slowly worse, and fixes that undo something written that way on
@@ -68,6 +92,8 @@ The script can also be run directly:
 
 ```bash
 node scripts/change-review.mjs review --request 'Add a --dry-run flag to the sync command'
+node scripts/change-review.mjs review          # after fixing: a re-review of what was edited since
+node scripts/change-review.mjs review --full   # the whole change again
 node scripts/change-review.mjs show            # the last review of this worktree
 node scripts/change-review.mjs show <id> --all # including what was withheld
 node scripts/change-review.mjs follow-up <id> F3 # one follow-up in full
@@ -79,16 +105,20 @@ node scripts/change-review.mjs follow-up <id> F3 discard # or session, ticket, h
 | `--base <ref>` | Measure against this branch or commit instead of trunk. |
 | `--request <text>`, `--request-file <path>` | What the change is for, in the asker's words. `--request-file -` reads it from standard input. |
 | `--agent claude\|codex` | Choose the reviewers (give it twice for two). Default: both if installed, else the one there is, twice. |
+| `--full` | Review the whole change, where this would be a re-review of what was edited since the last review. |
 | `--json` | The report as JSON for an agent: Fix and Ask first, follow-ups by name only, the reviewers' own summaries left out. |
 | `--all` | Include the withheld findings (and, with `--json`, the reviewers' own summaries). |
 | `--out <dir>` | Keep reports somewhere other than `.change-review/`. |
 
 A review takes 5 to 25 minutes and uses your Claude and Codex accounts: two or
-three review runs, a matching run, and a few checking runs. Each step runs on a
+three review runs, a matching run, and a few checking runs (a re-review also
+asks the checker about the earlier findings, and on a small change takes no
+less time than the first review). Each step runs on a
 set model and effort, whatever you last chose in your own sessions: Claude on
 Opus 5.5 (Haiku 5.5 for the cheapest step), Codex on GPT-6.2 Astra at
 medium effort, whatever your own Codex default is. Reports are saved as `<repo root>/.change-review/<id>.json` and
-`<id>.md`, readable by you only, and your choices for follow-ups in
+`<id>.md`, readable by you only (each worktree's in its own folder, where a
+re-review finds the review it follows), and your choices for follow-ups in
 `.change-review/follow-ups/` of the main checkout; the folder ignores itself in
 git. One review runs per worktree at a time.
 

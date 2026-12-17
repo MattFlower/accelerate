@@ -43,6 +43,9 @@ them rate alike. So:
 
 ## The pipeline
 
+As a review of the whole change runs it. A review of a change that has a
+saved review looks only at what was edited since: see "Re-review".
+
 1. **Scope.** The change is everything since the merge base with trunk,
    committed or not, staged or not. Per file it records the lines the change
    wrote (added, or now standing where it removed some) and the unchanged lines
@@ -131,6 +134,10 @@ would be serious to leave). It leaves out the withheld findings, what a
 follow-up says in full, **and the reviewers' own summaries**, which may mention
 what was withheld: an agent shown a problem tends to act on it. `--all` adds
 them, for a person; `follow-up <id> <F>` shows one follow-up in full.
+`review.round` says whether the whole change was reviewed, and why, or what a
+re-review's round did; a finding an earlier review made has `carried`, with
+how it stands. What a re-review resolved is withheld, so it is counted and
+not given.
 
 ## Follow-ups
 
@@ -161,6 +168,98 @@ ships that exposure.
   Later reviews withhold what matches one as already decided, counted and not
   dropped: a wrong match hides a real problem.
 
+## Re-review
+
+A review of a change that has a saved review is a **re-review**. A second
+whole review words everything differently, so it surfaces fresh small findings
+all over the change, the agent fixes those too, and the change grows each
+round, for the minutes and money of the first review again. Easy to get wrong:
+
+- **What a review was of is a git tree, not a commit.** A review covers
+  uncommitted work, so `reviewedTree` writes the tracked files as they are on
+  disk into the repository as a tree, through an index of its own
+  (`GIT_INDEX_FILE`, a copy in a temporary folder), and the report keeps its id
+  (`reviewedTree`). The user's index, branches and stashes are not touched.
+  Nothing refers to the tree, so git prunes it in time (two weeks by default);
+  then the next review is of the whole change.
+- **New findings come only from the edit.** Reviewers and the focused pass are
+  given the diff from that tree to the worktree (`rereviewPrompt`,
+  `focusedFixPrompt`), with the whole change to read as context. The prompt is
+  not relied on: `assess` is given the edit as the change (`scopeSince`), so a
+  finding must be tied to a line the edit touched, and one reviewer's to a line
+  it wrote, exactly as in a whole review. What is not is withheld as
+  `outside_fix` whatever else is true of it, and is **not** offered as a
+  follow-up: the follow-up check would send it to Ask first when the checker
+  says the change caused it, which is the second opinion on reviewed lines
+  this exists to stop. A fix that broke something is a finding like any other
+  and goes through the check, the reading and the harm questions; the reading
+  and harm prompts still describe the whole change, as measured.
+- **A line of the edit named as the cause is not proof the edit caused it.**
+  `assess` checks where the named line is, not that it causes anything, so a
+  reviewer can restate an old concern against a line the fix happened to touch
+  (the focused pass did, three times, in Tempest's first real run). So in a
+  re-review the check prompt has a fourth question (`CHECK_SINCE`,
+  `since_review`): would the problem be there if the edit were undone? An
+  answer of `there_before` is a withholding, so it takes a quotation: the lines
+  of the file **as it was reviewed** that do it, found in
+  `git show <tree>:<path>` (`wasReviewed`). Then the finding is withheld as
+  `outside_fix`. Without the quotation found, it is placed as if the question
+  had not been asked. A finding the checker dates before the whole change
+  (`cause: before`) is still a follow-up. The first three questions keep their
+  measured wording; the fourth is unmeasured.
+- **Earlier findings are obligations.** Each one the earlier review put under
+  Fix or Ask first is carried into the new report (`carried`) in the tier it
+  had, with its check, and an answer: `resolved`, `still_present`,
+  `cannot_tell`, or `unchanged`. The checker is asked from the code
+  (`standingPrompt`, at the check's model and effort, while the reviewers
+  run). **That the flagged lines changed is never an answer:** on Reval's
+  revision histories that proxy called 73% of still-present concerns resolved
+  (arXiv 2611.23275).
+- **`resolved` is a withholding, so it takes a quotation.** The checker must
+  quote the code that now prevents the problem (or a line the edit removed),
+  and it must be found where it says (`Sources.hasQuote` over the edit).
+  Otherwise the finding stays where it was as `cannot_tell`; so does one the
+  checker did not answer for, and a note says so. A resolved finding is
+  demoted, not deleted: withheld as `resolved`, counted, named on the page.
+- **A finding whose file the edit did not touch is not asked about**
+  (`unchanged`). It stays open. If the agent fixed it in another file it is
+  still listed, and the instructions tell the agent to say so to the user and
+  change nothing more. File, not line: a fix is rarely on the flagged line.
+  Asking about every finding on every round would be the alternative.
+- **Follow-ups are carried as they were**, never re-asked, so the newest
+  report still lists what the user has to choose for. One chosen for since
+  (under any earlier review's id; matched by its words, which carrying keeps)
+  is withheld as already decided. What the earlier review withheld is not
+  carried.
+- **The whole change is reviewed, and the report says why**
+  (`round.fullBecause`), when there is no earlier review of the worktree, the
+  earlier one recorded no tree, the merge base differs, the commit it was of
+  is not `HEAD` or an ancestor (a rebase, an amended commit), the tree is
+  gone, or it was asked for (`--full`).
+- **With nothing edited since, no agent runs.** The earlier findings are
+  carried as they were and a note says so.
+- **A re-review with no request uses the earlier review's**: it is the same
+  change. The report keeps the request for that.
+- **Each report records its round** (`round`): the round's number, the review
+  it follows, files and lines the edit added and removed, earlier findings
+  resolved and still open, new findings under Fix and Ask first. The report's
+  own additions and deletions are still the whole change's. Read down a chain
+  of reports, this is how much fixing grew the change; nothing collects it
+  yet.
+- **The earlier review is the newest report of this worktree in the folder
+  this review is saved to.** By default that is the worktree's own
+  `.change-review/`, which no other worktree writes to; with `--out`, where
+  several worktrees may share one folder, a report counts only when its
+  `worktree` is this one. Another worktree's review is never followed, though
+  the choices made for follow-ups are shared through the main checkout.
+
+What a re-review runs: the two reviewers and (with Codex) the focused pass,
+each on the edit alone; the pairing call only if both report something; one
+checker run per eight earlier findings in edited files; then the check, the
+reading and the harm questions for the new findings alone. Models and effort
+are as pinned. It was not made one reviewer: the reviewers were measured as a
+pair, and there are no fix rounds to measure another arrangement on.
+
 ## Models and effort
 
 Each step is told its model and effort, so that a review does not change with
@@ -170,7 +269,7 @@ what the user last chose in their own sessions:
 |---|---|---|
 | Reviewer, focused pass | `claude-opus-5-5`, `high` | `gpt-6.2-astra`, `medium` |
 | Pairing, past decisions | `claude-opus-5-5`, `high` | the same |
-| Check | `claude-opus-5-5`, `high` | the same |
+| Check, and how earlier findings stand | `claude-opus-5-5`, `high` | the same |
 | Reading question | `claude-opus-5-5`, `high` | the same |
 | Harm question | `claude-haiku-5-5`, `high` | the same |
 
@@ -186,6 +285,7 @@ model, and was. The report records each reviewer's model and effort.
 | Check, reading and harm timeout (each batch) | 15 minutes |
 | Check batch | 8 findings |
 | Findings checked at most | 40, and 8 possible follow-ups |
+| Earlier findings asked about again at most | 40; the rest are carried as could not be told |
 | Findings paired by a model at most (per reviewer) | 60 |
 | Past decisions matched against | the 60 most recent |
 | Unchecked one-reviewer findings listed at most | 5 |
@@ -251,9 +351,27 @@ readers (genuine = real and caused by the change):
   pre-existing, 12 were real, 29 judgement calls and 5 wrong: about one in four
   is clearly worth doing.
 
+- **Re-review**, one real run in Tempest (2026-12-17, Claude and Codex, a
+  28-line change and a 3-line fix that left some findings open and broke
+  something): the first review took 143 s; the re-review 162 s and, run
+  again, 335 s. All twelve earlier findings were answered rightly (5
+  resolved, 7 still present) and the fix's own defect was found both times.
+  So on a small change a re-review is **not** cheaper: every agent run has a
+  floor of a minute or two whatever it is shown, and the re-review adds the
+  standing check. What it saves grows with the change, and is unmeasured. In
+  the first of those runs the focused pass, which was not yet told what the
+  earlier review had found, reported three earlier findings again in other
+  words; told, it reported none.
+
 Not measured yet: the check as built, on fresh runs over a full set of cases;
-how much applying a review's fixes grows a change; pairing, and matching
-against past decisions; and follow-ups as offered.
+how much applying a review's fixes grows a change (each re-review's report now
+records it, and nothing has collected it); pairing, and matching against past
+decisions; and follow-ups as offered. For re-review: the eval cases have no
+fix rounds, so how often `resolved` is wrong, how often a fix's own defect is
+found from the edit alone, and what a re-review costs beside a whole review
+are all unknown. A reviewer may still report an earlier finding again in other
+words when the edit rewrote its lines (it is told what is known and asked not
+to); the two are not merged.
 
 ## Do not add
 
@@ -284,22 +402,40 @@ Each of these was tried or researched and made results worse.
   when Claude is installed** (it filters almost nothing).
 - **Letting an unusual trigger keep its severity.** It put findings to fix on
   changes that had no serious defect.
+- **Taking a finding as resolved because its lines changed.** Measured
+  elsewhere, that called 73% of still-present concerns resolved. Only the
+  checker's answer, with the code that makes it so quoted and found, resolves
+  one.
+- **A whole review after every fix.** It raises new small findings all over
+  the change, and fixing those is how a change grows. `--full` is for when the
+  user asks.
+- **Offering what a re-review finds outside the edit as a follow-up.** The
+  follow-up check would send it to Ask first when the checker says the change
+  caused it: a second opinion on lines already reviewed.
 
 ## Changing it
 
-- The six prompts are copied from Tempest's `prompt.rs` character for
-  character, and their first sentences are how the tests' stand-in agents tell
-  them apart. Do not reword them. A change to a prompt, the severity table, the
+- The nine prompts (the reviewer's, the focused pass's, the pairing step's,
+  the check's with its fourth question for a re-review, the reading and harm
+  questions', and for a re-review the reviewer's, the focused pass's and the
+  one that asks how earlier findings stand) are copied from Tempest's
+  `prompt.rs` character for character, and their first sentences are how the
+  tests' stand-in agents tell them apart. Do not reword them. A change to a prompt, the severity table, the
   limits or the tiers is a change to a measured result: measure it before and
   after.
 - `node --test scripts/change-review.test.mjs` (or `bun test`) runs the tests
   with stand-in agents on a scratch search path. No test reaches a real agent;
-  one that would, fails.
+  one that would, fails. In the tests, `Agents.review` asks for the whole
+  change (`--full`), since most tests review one scratch repository several
+  times; `reviewAgain` asks as a user does, and is what the re-review tests
+  use.
 
 ## Different from Tempest
 
 - A command line run by the invoking agent, not two MCP tools; the agent runs
-  it in the background instead of waiting in 50-second calls.
+  it in the background instead of waiting in 50-second calls. A review of the
+  whole change is asked for with `--full` on that command line, where Tempest
+  has `tempest review --full` and a `full` argument on its MCP tool.
 - No setting for "always before a pull request": the agent runs it when asked.
 - Antigravity is not offered as a reviewer (headless, it cannot be held to
   reading).
@@ -307,7 +443,18 @@ Each of these was tried or researched and made results worse.
   itself, rather than in an application's data folder.
 - Only the current worktree is reviewed, not a pull request by number.
 - No architecture policy: Tempest also reviews a change against its own
-  architecture rules (`tempest arch`), which this skill does not have.
+  architecture rules (`tempest arch`), which this skill does not have. So a
+  re-review here has no architecture findings to match to the earlier ones,
+  as Tempest's does by title and file.
+- Re-review: the earlier review is looked for in the folder the new report is
+  saved to (the worktree's own `.change-review/`, or `--out`) and must name
+  this worktree, where Tempest looks in its data folder, which holds every
+  worktree's reports; either way it is the newest saved review of this
+  worktree. A recorded tree or commit that is not a git object id is treated
+  as not recorded and never handed to git, since a report here is a file in
+  the repository's folder. Tempest's eval harness and its gardener ask for
+  the whole change every time (`full`); this repository has neither. Nothing
+  here shows the round in an app.
 - Follow-ups: choices are kept in the main checkout's `.change-review/`
   rather than the application's data; a ticket goes to GitHub (`gh issue
   create`) unless the user names another tracker, where Tempest uses Linear
