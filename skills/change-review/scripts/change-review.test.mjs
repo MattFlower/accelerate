@@ -977,17 +977,17 @@ describe("reviews", () => {
     assert.equal(agents.read("claude.check-args").trim(), `${claudeArgs} --model claude-opus-5-5 --effort high`);
     assert.equal(agents.read("claude.reading-args").trim(), `${claudeArgs} --model claude-opus-5-5 --effort high`);
     assert.equal(agents.read("claude.harm-args").trim(), `${claudeArgs} --model claude-haiku-5-5 --effort high`);
-    const codexArgs = 'exec --sandbox read-only --skip-git-repo-check -c model_reasoning_effort="medium" -';
+    const codexArgs = 'exec --sandbox read-only --skip-git-repo-check -m gpt-6.2-astra -c model_reasoning_effort="medium" -';
     assert.equal(agents.read("codex.review-args").trim(), codexArgs);
     assert.equal(agents.read("codex.focused-args").trim(), codexArgs);
     assert.deepEqual(
       report.reviewers.map((r) => [r.model ?? null, r.effort]),
       [
         ["claude-opus-5-5", "high"],
-        [null, "medium"],
+        ["gpt-6.2-astra", "medium"],
       ],
     );
-    assert.deepEqual([report.focused.model ?? null, report.focused.effort], [null, "medium"]);
+    assert.deepEqual([report.focused.model ?? null, report.focused.effort], ["gpt-6.2-astra", "medium"]);
 
     // The report is kept, for the user alone, where git will not stage it.
     const dir = join(repo, ".change-review");

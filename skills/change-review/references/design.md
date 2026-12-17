@@ -168,7 +168,7 @@ what the user last chose in their own sessions:
 
 | Step | Claude | Codex |
 |---|---|---|
-| Reviewer, focused pass | `claude-opus-5-5`, `high` | its default model, `medium` |
+| Reviewer, focused pass | `claude-opus-5-5`, `high` | `gpt-6.2-astra`, `medium` |
 | Pairing, past decisions | `claude-opus-5-5`, `high` | the same |
 | Check | `claude-opus-5-5`, `high` | the same |
 | Reading question | `claude-opus-5-5`, `high` | the same |
@@ -241,7 +241,12 @@ readers (genuine = real and caused by the change):
   `high` leaves about five more judgement calls under Fix than at `xhigh`,
   a cost accepted when every Opus step moved to `high` (2026-12-14). Pairing
   is not measured. As a reviewer, Opus at `high` found as many defects as `xhigh`
-  with about 30% fewer findings.
+  with about 30% fewer findings. Codex on `gpt-6.2-astra` (two runs of each,
+  2026-12-12 and 2026-12-15) showed more of the required defects than
+  `gpt-6.3-astra` (11 and 10 of 16, against 9 and 8) and put more of them
+  under Fix, with Fix as clean; it is pinned so that a new Codex default does
+  not change reviews unmeasured. A Codex that cannot run it fails that
+  reviewer.
 - **Follow-ups.** Of 46 judged findings that used to be withheld as
   pre-existing, 12 were real, 29 judgement calls and 5 wrong: about one in four
   is clearly worth doing.

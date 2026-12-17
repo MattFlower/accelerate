@@ -86,8 +86,8 @@ node scripts/change-review.mjs follow-up <id> F3 discard # or session, ticket, h
 A review takes 5 to 25 minutes and uses your Claude and Codex accounts: two or
 three review runs, a matching run, and a few checking runs. Each step runs on a
 set model and effort, whatever you last chose in your own sessions: Claude on
-Opus 5.5 (Haiku 5.5 for the cheapest step), Codex on its default model at
-medium effort. Reports are saved as `<repo root>/.change-review/<id>.json` and
+Opus 5.5 (Haiku 5.5 for the cheapest step), Codex on GPT-6.2 Astra at
+medium effort, whatever your own Codex default is. Reports are saved as `<repo root>/.change-review/<id>.json` and
 `<id>.md`, readable by you only, and your choices for follow-ups in
 `.change-review/follow-ups/` of the main checkout; the folder ignores itself in
 git. One review runs per worktree at a time.
