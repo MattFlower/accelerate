@@ -145,16 +145,23 @@ This is your own check, separate from `--open`. If you have any way to render a
 page (a browser pane, a headless browser, a screenshot tool), open `review.html`
 with it and check it once. Check that
 wireframes aren't cramped or overlapping, that diagrams render, and that notes
-sit on the lines they describe. If the browser can't open `file://` URLs, serve
-the folder with any static server on localhost. Do one fix-and-rebuild pass,
-not an open-ended polish loop. If you have no way to render a page, a clean
-`build` is your check; say in the handoff that you didn't look at it.
+sit on the lines they describe. Do one fix-and-rebuild pass, not an open-ended
+polish loop. If you have no way to render a page, a clean `build` is your check;
+say in the handoff that you didn't look at it.
+
+The page never needs a server: it loads nothing from the network, so the reader
+opens the file as is. If your own browser can't open `file://` URLs, you may
+serve the folder on localhost just for this look. Call it a temporary preview
+for your check, never a "review server", so the user doesn't think the page
+depends on it. Stop it when you're done looking.
 
 ### 7. Hand off
 
 Reply with:
 
-- the path to `review.html` (it's already open if you passed `--open`),
+- the path to `review.html` (it's already open if you passed `--open`). It is
+  one self-contained file: the user can send it to anyone, who opens it
+  straight from disk with no server or network,
 - two or three sentences: what changed, the risk level, and the one or two
   places the reviewer should look first,
 - a note that they can comment on any line or block, pick a verdict, and press
