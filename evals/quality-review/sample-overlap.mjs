@@ -157,6 +157,10 @@ export function main(args) {
   const opts = { judge: [] };
   for (let i = 0; i < args.length; i++) {
     const flag = args[i];
+    if (flag === '--pass-auth') {
+      opts.passAuth = true;
+      continue;
+    }
     const value = args[++i];
     if (!['--trials', '--cases', '--judge', '--cache', '--out'].includes(flag) || !value || value.startsWith('--')) {
       throw new Error(`Invalid argument: ${flag}`);
@@ -169,8 +173,8 @@ export function main(args) {
     if (!opts[key]) throw new Error(`Required: --${key}`);
   }
   const { trials, cases } = readInputs(opts);
-  const secrets = secretsForAuth(false);
-  const report = overlapReport(trials, cases, opts.judge, opts.cache, secrets);
+  const secrets = secretsForAuth(opts.passAuth);
+  const report = overlapReport(trials, cases, opts.judge, opts.cache, opts.passAuth ? secrets : []);
   writeFileSync(opts.out, redact(JSON.stringify(report, null, 2), secrets) + '\n');
   return report;
 }

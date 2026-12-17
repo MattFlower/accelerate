@@ -428,11 +428,48 @@ Known gaps in the stub skill:
 Skill discovery by Codex and Claude remains unverified. Skill-invocation mode
 is outside this round, and trials use the inline prompt.
 
+## Judge prompt versions and flips
+
+New cached verdicts store `promptVersion`. The metrics report shows the current
+`judgePromptVersion` and counts distinct cache records with a missing or different
+version in `judgeVersionMismatches`. Only fully judged trials contribute. Legacy
+records remain readable and version differences do not affect scoring.
+
+```sh
+node evals/quality-review/judge-flips.mjs --a cache-a --b cache-b \
+  --trials trials --cases evals/quality-review/cases.json \
+  --judge codex:MODEL:high --judge claude:MODEL:high [--pass-auth]
+```
+
+This cache-only report counts required golds that went from missed to caught,
+caught to missed, or unchanged from A to B. Both judges must be present on
+both sides. Version lists use `null` for missing tags. On a cache miss the
+script also checks filenames derived from versions recorded in that directory.
+An untagged historical version cannot be inferred from a filename alone.
+
+## Recall at matched finding counts
+
+```sh
+node evals/quality-review/matched-volume-report.mjs --trials-a arm-a --trials-b arm-b \
+  --cases evals/quality-review/cases.json --cache cache \
+  --judge codex:MODEL:high --judge claude:MODEL:high --out volume.json [--pass-auth]
+```
+
+Omit `--out` for stdout. This cache-only view pairs successful defect trials by
+`caseId` and `sample`, excluding ambiguous pairs and missing judgments. It reports
+mean finding counts, required-gold recall with Wilson 95% intervals, and B − A
+on the same golds before and after matching counts. The longer review keeps
+blockers, majors, minors, then nits, preserving order within severity. Both
+judges' original mappings must survive. Each arm's random baseline sums
+`kept / original` per caught gold only where that arm was shortened.
+This report-only analysis after 2612.25690 (Sharma 2026) is not a pre-registered
+decision metric.
+
 ## Sample overlap (A2 independence check)
 
 ```sh
 node evals/quality-review/sample-overlap.mjs --trials <dir> \
-  --judge codex:<model> --judge claude:<model> --cache <dir> --out <file>
+  --judge codex:<model> --judge claude:<model> --cache <dir> --out <file> [--pass-auth]
 ```
 
 Use the same two judge targets and cache as the judged run. The script reads
@@ -530,7 +567,7 @@ gold matching, which would require judge calls.
 ```sh
 node evals/quality-review/colocated-report.mjs --trials <dir> --cases <file> \
   --judge codex:<model> --judge claude:<model> --cache <dir> \
-  --limitless <source-clone> --out <file> [--seed <int>] [--draws <int>] [--window <int>]
+  --limitless <source-clone> --out <file> [--seed <int>] [--draws <int>] [--window <int>] [--pass-auth]
 ```
 
 Use the two judge targets and cache from the judged run. The script makes zero

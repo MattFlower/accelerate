@@ -40,8 +40,11 @@ export function targetOf(judge) {
   if (!['codex', 'claude'].includes(runtime) || !model || !effort || extra.length) throw new Error('Invalid judge target');
   return { runtime, model, effort };
 }
-export function keyFor(judge, item, findings, secrets = []) {
-  return hash([JUDGE_PROMPT_VERSION, targetOf(judge), item.id, hash(item.defects), hash(judgePayload(item, findings, secrets).findings)]);
+export function keyFor(judge, item, findings, secrets) {
+  return keyForVersion(JUDGE_PROMPT_VERSION, judge, item, findings, secrets);
+}
+export function keyForVersion(version, judge, item, findings, secrets = []) {
+  return hash([version, targetOf(judge), item.id, hash(item.defects), hash(judgePayload(item, findings, secrets).findings)]);
 }
 // judge.ts:32–41 and 87–108: strict schema, gold order, confidence-first dedup.
 export function normalizeJudgment(value, item, findings) {
@@ -106,7 +109,7 @@ export async function runJudge({ judge, item, findings, cacheDir, passAuth = fal
       if (parsed.cost !== null) cost = (cost ?? 0) + parsed.cost;
       if (result.code !== 0 || result.timedOut || parsed.error) throw new Error('judge request failed');
       const matches = normalizeJudgment(typeof parsed.final === 'string' ? JSON.parse(parsed.final) : parsed.final, item, findings).map(m => ({ ...m, reason: redact(m.reason, secrets) }));
-      const record = { matches, judge: target, cost };
+      const record = { matches, judge: target, cost, promptVersion: JUDGE_PROMPT_VERSION };
       mkdirSync(cacheDir, { recursive: true }); writeFileSync(join(cacheDir, keyFor(target, item, findings, secrets) + '.json'), JSON.stringify(record, null, 2) + '\n');
       return { ...record, reused: false, modelCalls: attempt + 1 };
     } catch (e) { error = e; } finally { rmSync(root, { recursive: true, force: true }); }
@@ -148,13 +151,17 @@ export function* requiredGoldDecisions(item, output, matches) {
     yield { id, mapped, decisions, caught: decisions.every(Boolean) };
   }
 }
-export function judgedMetrics(trials, cases, judges, cacheDir, secrets = []) {
+export function judgedMetrics(trials, cases, judges, cacheDir, secrets = [], mismatches) {
   if (judges.length !== 2) throw new Error('exactly two judges are required');
   let total = 0, agreed = 0, caught = 0, contested = 0, underRated = 0, unjudged = 0;
   const counts = judges.map(() => 0);
   for (const { item, output } of judgingTrials(trials, cases)) {
-    const matches = judges.map(j => cachedJudgment(cacheDir, j, item, output, secrets)?.matches);
+    const records = judges.map(j => cachedJudgment(cacheDir, j, item, output, secrets));
+    const matches = records.map(record => record?.matches);
     if (matches.some(m => !m)) { unjudged++; continue; }
+    if (mismatches) records.forEach((record, i) => {
+      if (record.promptVersion !== JUDGE_PROMPT_VERSION) mismatches.add(keyFor(judges[i], item, output, secrets));
+    });
     for (const { mapped, decisions, caught: goldCaught } of requiredGoldDecisions(item, output, matches)) {
       total++;
       if (mapped.every(Boolean) || mapped.every(id => !id)) agreed++;
@@ -175,7 +182,9 @@ export function metricsReport(trials, cases, judges, cacheDir, secrets = []) {
   const ok = trials.filter(t => t.status === 'ok');
   const clean = cleanMetrics(trials, cases);
   const defect = trials.filter(t => t.status !== 'ok' && cases.some(c => c.id === t.caseId && c.kind !== 'clean')).length;
-  return { ...judgedMetrics(trials, cases, judges, cacheDir, secrets), clean,
+  const mismatches = new Set();
+  const metrics = judgedMetrics(trials, cases, judges, cacheDir, secrets, mismatches);
+  return { ...metrics, clean, judgePromptVersion: JUDGE_PROMPT_VERSION, judgeVersionMismatches: mismatches.size,
     failedTrials: { defect, clean: clean.errors },
     withoutReview224: judgedMetrics(trials.filter(t => t.caseId !== 'review-224'), cases, judges, cacheDir, secrets),
     findingsPerTrial: { trials: ok.length, all: ok.length ? ok.reduce((n, t) => n + t.findings.length, 0) / ok.length : null,

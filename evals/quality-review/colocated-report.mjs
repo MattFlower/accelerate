@@ -203,6 +203,10 @@ export function main(args) {
   const opts = { judge: [], seed: 20261116, draws: 1000, window: 0 };
   for (let i = 0; i < args.length; i++) {
     const flag = args[i];
+    if (flag === '--pass-auth') {
+      opts.passAuth = true;
+      continue;
+    }
     const value = args[++i];
     if (!['--trials', '--cases', '--judge', '--cache', '--limitless', '--out', '--seed', '--draws', '--window'].includes(flag) ||
         !value || value.startsWith('--')) {
@@ -224,8 +228,8 @@ export function main(args) {
   }
 
   const { trials, cases } = readInputs(opts);
-  const secrets = secretsForAuth(false);
-  const { runtimes, units } = collect(trials, cases, opts, secrets);
+  const secrets = secretsForAuth(opts.passAuth);
+  const { runtimes, units } = collect(trials, cases, opts, opts.passAuth ? secrets : []);
   const measured = measure(units, runtimes, opts);
   const byRuntime = Object.fromEntries([...runtimes].map(([runtime, counts]) => [
     runtime, summarizeGroup(measured.byRuntime.get(runtime), counts.excludedOutOfDiff, counts.unjudgedTrials),

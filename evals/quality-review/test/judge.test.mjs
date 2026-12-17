@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, existsSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { JUDGE_RULE, TEMPLATE, judgePayload, normalizeJudgment, keyFor, runJudge, judgeArgv, judgedMetrics, cleanMetrics, wilson } from '../judge.mjs';
+import { JUDGE_PROMPT_VERSION, JUDGE_RULE, TEMPLATE, judgePayload, normalizeJudgment, keyFor, keyForVersion, runJudge, judgeArgv, judgedMetrics, cleanMetrics, wilson } from '../judge.mjs';
 import { validationSample } from '../validation-sample.mjs';
 const item = { id: 'real', kind: 'real', defects: [{ file: 'x', lines: [1, 2], summary: 'Broken', required: true }] };
 const finding = { severity: 'major', security: false, file: 'x', line: 1, title: 'Broken', detail: 'Details', suggestion: 'Fix', failure_scenario: 'Input x', category: 'correctness', confidence: .9, introduced_by_diff: true };
@@ -13,6 +13,12 @@ const judges = ['codex:fake:high', 'claude:fake:high'];
 const match = (finding = 'F1', gold = 'G1', confidence = .9) => ({ gold, finding, confidence, reason: 'same' });
 function scratch(t) { const root = mkdtempSync(join(tmpdir(), 'qr-judge-test-')); t.after(() => rmSync(root, { recursive: true, force: true })); return root; }
 const source = spawnSync('git', ['-C', '../repos/limitless', 'show', 'e42003a:src/evals/judge.ts'], { encoding: 'utf8' });
+test('current version preserves the redacted judge cache key', () => {
+  const args = [judges[0], item, [finding], ['Details']];
+  const key = keyFor(...args);
+  assert.equal(key, keyForVersion(JUDGE_PROMPT_VERSION, ...args));
+  assert.equal(key, 'bf1f8d2d74e91f9baf8209fa77391b8f2aa1ec2374690933b615877c5ca44666');
+});
 test('exact pinned prompt text', { skip: source.status !== 0 }, () => {
   assert.equal(JUDGE_RULE, source.stdout.match(/export const JUDGE_RULE = `([\s\S]*?)`;/)[1]);
   assert.equal(TEMPLATE, JSON.parse(source.stdout.match(/const TEMPLATE = (".*");/)[1]));
@@ -49,7 +55,9 @@ console.log(JSON.stringify(${runtime === 'codex' ? "{type:'item.completed',item:
   if (runtime === 'codex') { assert.ok(received.argv.includes('shell_tool')); assert.ok(received.argv.includes('--ephemeral')); }
   else assert.equal(received.argv[received.argv.indexOf('--tools') + 1], '');
   rmSync(bin);
-  assert.equal((await runJudge({ ...opts, confirmSpend: false })).modelCalls, 0);
+  const cached = await runJudge({ ...opts, confirmSpend: false });
+  assert.equal(cached.modelCalls, 0);
+  assert.equal(cached.promptVersion, JUDGE_PROMPT_VERSION);
 });
 function cache(root, judge, findings, matches) { writeFileSync(join(root, keyFor(judge, item, findings) + '.json'), JSON.stringify({ judge, matches })); }
 test('scoring preserves caught, contested, underRated and missing semantics', t => {
@@ -147,6 +155,13 @@ console.log(JSON.stringify(${runtime === 'codex' ? "{type:'item.completed',item:
   const arm = JSON.parse(cost.stdout.split('\n')[0]);
   assert.equal(arm.unjudged, 0);
   assert.equal(arm.caught, 1);
+  const flipArgs = [resolve('evals/quality-review/judge-flips.mjs'), '--a', cacheDir, '--b', cacheDir,
+    '--trials', trialsDir, '--cases', cases, '--judge', judges[0], '--judge', judges[1]];
+  for (const extra of [[], ['--pass-auth']]) {
+    const flips = spawnSync(process.execPath, [...flipArgs, ...extra], { env, encoding: 'utf8' });
+    assert.equal(flips.status, 0, flips.stderr);
+    assert.equal(JSON.parse(flips.stdout).unchanged, extra.length ? 1 : 0);
+  }
   const second = spawnSync(process.execPath, args, { env, encoding: 'utf8' });
   assert.equal(second.status, 0, second.stderr);
   assert.equal(JSON.parse(readFileSync(out)).pendingJudgeCalls, 0);
