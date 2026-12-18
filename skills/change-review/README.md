@@ -38,11 +38,13 @@ The report has four parts:
 - **Fix**: it holds, this change caused it, and nothing written says the
   behaviour is meant. Fix what it describes and no more.
 - **Ask first**: it holds, but something written says the behaviour is meant
-  (quoted, with where), or it is a defect only under one reading of the
-  request, or the code that is wrong is older than the change, which only adds
-  a new way to reach it, or the rules had withheld it as not the change's and
-  the check says it is. The user decides. What would be serious to leave
-  comes first.
+  (quoted, with where and informational source provenance), or it is a defect
+  only under one reading of the request (passage, provenance, and the other
+  reading shown), or the code that is wrong is older than the change, which
+  only adds a new way to reach it, or the rules had withheld it as not the
+  change's and the check says it is. The user decides. What would be serious to
+  leave comes first, with standalone harm explanations (peer finding IDs are
+  filtered so renumbering or carrying findings never leaves stale references).
 - **Follow-ups**: it holds, and the change did not cause it, so it does not
   hold up a pull request. Named only, so that the agent does not fix it
   unasked; once the rest is dealt with, the agent asks you what to do with
