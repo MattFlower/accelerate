@@ -98,6 +98,7 @@ node scripts/change-review.mjs show            # the last review of this worktre
 node scripts/change-review.mjs show <id> --all # including what was withheld
 node scripts/change-review.mjs follow-up <id> F3 # one follow-up in full
 node scripts/change-review.mjs follow-up <id> F3 discard # or session, ticket, here; undo takes it back
+node scripts/change-review.mjs second-opinion [status|enable|disable|clear] [--json]
 ```
 
 | Option | |
@@ -121,6 +122,35 @@ medium effort, whatever your own Codex default is. Reports are saved as `<repo r
 re-review finds the review it follows), and your choices for follow-ups in
 `.change-review/follow-ups/` of the main checkout; the folder ignores itself in
 git. One review runs per worktree at a time.
+
+### Second-opinion shadow trial (opt-in)
+
+Off by default. When enabled, after a **complete first review** settles and is
+saved, the script independently runs read-only ephemeral Codex with
+`gpt-6.1-terra` at `medium` effort on eligible focused Follow-ups in newly
+added tracked files (excluding renames, prior owner decisions, re-reviews,
+`--full` re-runs on the same base, and incomplete reviews). It never changes
+visible reports, ordering, saved follow-up decisions, or instructions to fixing
+agents.
+
+- **Opt in:** run `node scripts/change-review.mjs second-opinion enable` (sets
+  `"changeReviewSecondOpinion": true` in `<main checkout>/.change-review/config.json`),
+  or set `CHANGE_REVIEW_SECOND_OPINION=1` in the environment. Run
+  `second-opinion disable` to opt out.
+- **Inspect or clear local metrics:**
+  - `node scripts/change-review.mjs second-opinion [--json]` — summarizes
+    recorded complete first reviews (including empty reviews), eligible
+    follow-ups, `would_ask` vs `keep_follow_up`, route classifications, isolated
+    failures, elapsed time, and matched subsequent owner decisions.
+  - `node scripts/change-review.mjs second-opinion status [--json]` — shows
+    opt-in state, pinned model/effort, log path, and record counts.
+  - `node scripts/change-review.mjs second-opinion clear [--json]` — removes
+    the local log.
+
+Metrics are stored locally in
+`<main checkout>/.change-review/change-review-second-opinion.jsonl` (mode
+`0600`, rotated at 10 MiB to `.1`) with metadata only—no source code, file
+paths, prompts, requests, ticket references, or raw model responses.
 
 ## Requirements
 

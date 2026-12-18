@@ -155,10 +155,13 @@ node "${CLAUDE_SKILL_DIR}/scripts/change-review.mjs" follow-up <id> <F> --json  
 node "${CLAUDE_SKILL_DIR}/scripts/change-review.mjs" follow-up <id> <F> <choice> --json   # session, ticket, here or discard
 node "${CLAUDE_SKILL_DIR}/scripts/change-review.mjs" follow-up <id> <F> <choice> <reference> --json
 node "${CLAUDE_SKILL_DIR}/scripts/change-review.mjs" follow-up <id> <F> undo --json      # take a choice back
+node "${CLAUDE_SKILL_DIR}/scripts/change-review.mjs" second-opinion [status|enable|disable|clear] [--json]
 ```
 
 Without `--json` these print plain text. `--all` is for a person who asks to
-see what was withheld; do not use it to find more work. Run `follow-up` with a
+see what was withheld; do not use it to find more work. `second-opinion` is an
+opt-in local shadow trial (off by default); do not enable or clear it unless
+the user asks—it never changes the report or what you do with it. Run `follow-up` with a
 choice only when the user has made it; without one, it only shows the
 follow-up. `session`, `ticket` and `here` record nothing until they are run
 again with a reference: the new worktree's path, the ticket's address, or the

@@ -27,10 +27,19 @@ import { fileURLToPath } from "node:url";
 
 import {
   MAX_UNCONFIRMED,
+  SECOND_OPINION_AGENT_NAME,
+  SECOND_OPINION_EFFORT,
+  SECOND_OPINION_MODEL,
+  SECOND_OPINION_SCHEMA_VERSION,
   Sources,
   WITHHELD_AS,
+  appendSecondOpinionEvent,
+  appendSecondOpinionReviewAndReconcile,
   assess,
   checkPrompt,
+  classifySecondOpinionFailure,
+  classifySecondOpinionVerdict,
+  clearSecondOpinionLog,
   collectScope,
   decide,
   extractJsonObject,
@@ -46,13 +55,30 @@ import {
   parseChecks,
   parsePairs,
   parseReview,
+  parseSecondOpinionBatchAnswers,
   parseStandings,
   parseUnifiedDiff,
   placed,
+  readSecondOpinionEvents,
+  reconcileSecondOpinionOwnerDecisionsLocked,
+  recordSecondOpinionOwnerDecision,
   rereviewPrompt,
   reviewedTree,
+  routeCheckPrompt,
+  runSecondOpinionShadow,
   scopeSince,
+  secondOpinionArgs,
+  secondOpinionConfigPath,
+  secondOpinionEligibleCandidates,
+  secondOpinionEnabled,
+  secondOpinionIsEligible,
+  secondOpinionLogPath,
+  secondOpinionRotatedPath,
+  secondOpinionStatus,
+  setSecondOpinionEnabled,
+  sortedMedian,
   standingPrompt,
+  summarizeSecondOpinion,
   relativePath,
   reportJson,
   reportMarkdown,
@@ -164,7 +190,7 @@ class Agents {
   }
 
   /** The environment a review runs in. Refuses one where a real agent is reachable. */
-  safeEnv() {
+  safeEnv(extra = {}) {
     const path = `${this.bin}:/usr/bin:/bin`;
     for (const agent of ["claude", "codex"]) {
       const found = findOnPath(agent, path);
@@ -173,7 +199,9 @@ class Agents {
       }
     }
     // Set as they are inside Claude Code, so that a test sees them removed.
-    return { ...process.env, ...GIT_ENV, PATH: path, CLAUDECODE: "1", CLAUDE_CODE_ENTRYPOINT: "cli" };
+    const env = { ...process.env, ...GIT_ENV, PATH: path, CLAUDECODE: "1", CLAUDE_CODE_ENTRYPOINT: "cli" };
+    delete env.CHANGE_REVIEW_SECOND_OPINION;
+    return { ...env, ...extra };
   }
 
   /**
@@ -190,19 +218,42 @@ class Agents {
       this.readings(name, { findings: [] });
       this.harms(name, { findings: [] });
       this.focused(name, { findings: [] });
+      this.route(name, { findings: [] });
     }
     const wait = waitFor ? `while [ ! -f '${waitFor}' ]; do sleep 0.05; done\n` : "";
     const script = `#!/bin/sh
 prompt=$(cat)
 case "$prompt" in
 'Two reviewers reviewed'*) printf '%s' "$prompt" > '${root}/${name}.pairing-prompt'; printf '%s\\n' "$*" > '${root}/${name}.pairing-args'; cat '${root}/${name}.pairing' ;;
-'You are doing one focused pass'*) printf '%s' "$prompt" > '${root}/${name}.focused-prompt'; printf '%s\\n' "$*" > '${root}/${name}.focused-args'; cat '${root}/${name}.focused' ;;
+'You are doing one focused pass'*)
+  printf '%s' "$prompt" > '${root}/${name}.focused-prompt'
+  printf '%s\\n' "$*" > '${root}/${name}.focused-args'
+  if [ -x '${root}/${name}.focused-hook' ]; then '${root}/${name}.focused-hook'; fi
+  cat '${root}/${name}.focused' ;;
 'You are deciding which review findings'*)
+  if printf '%s' "$prompt" | grep -qF -- 'Compare the described entry point, recipient, guard and effect'; then
+    printf '%s' "$prompt" > '${root}/${name}.route-prompt'
+    printf '%s' "$prompt" > "${root}/${name}.route-prompt.$$"
+    printf '%s\\n' "$*" > '${root}/${name}.route-args'
+    printf '%s\\n' "$*" > "${root}/${name}.route-args.$$"
+    if [ -x '${root}/${name}.route-hook' ]; then '${root}/${name}.route-hook'; fi
+    if [ -f '${root}/${name}.route-exit' ]; then
+      if [ -f '${root}/${name}.route-stderr' ]; then cat '${root}/${name}.route-stderr' >&2; fi
+      exit "$(cat '${root}/${name}.route-exit')"
+    fi
+    if [ -f '${root}/${name}.route-when' ] && printf '%s' "$prompt" | grep -qF -- "$(cat '${root}/${name}.route-when')"; then
+      cat '${root}/${name}.route-other'
+    else
+      cat '${root}/${name}.route'
+    fi
+    exit 0
+  fi
   # Every batch's prompt is kept, each in a file of its own. A batch whose
   # prompt holds the text in check-when gets the reply in check-other.
   printf '%s' "$prompt" > '${root}/${name}.check-prompt'
   printf '%s' "$prompt" > "${root}/${name}.check-prompt.$$"
   printf '%s\\n' "$*" > '${root}/${name}.check-args'
+  if [ -x '${root}/${name}.check-hook' ]; then '${root}/${name}.check-hook'; fi
   if [ -f '${root}/${name}.check-when' ] && printf '%s' "$prompt" | grep -qF -- "$(cat '${root}/${name}.check-when')"; then
     cat '${root}/${name}.check-other'
   else
@@ -225,6 +276,68 @@ exit ${code}
     const path = join(this.bin, name);
     writeFileSync(path, script);
     chmodSync(path, 0o755);
+  }
+
+  route(name, reply, { code = 0, stderr = "" } = {}) {
+    writeFileSync(join(this.dir, `${name}.route`), typeof reply === "string" ? reply : JSON.stringify(reply));
+    if (code !== 0) {
+      writeFileSync(join(this.dir, `${name}.route-exit`), String(code));
+      writeFileSync(join(this.dir, `${name}.route-stderr`), stderr);
+    } else {
+      rmSync(join(this.dir, `${name}.route-exit`), { force: true });
+      rmSync(join(this.dir, `${name}.route-stderr`), { force: true });
+    }
+  }
+
+  routeHook(name, body) {
+    const path = join(this.dir, `${name}.route-hook`);
+    if (body === null) {
+      rmSync(path, { force: true });
+      return;
+    }
+    writeFileSync(path, `#!/bin/sh\n${body}\n`);
+    chmodSync(path, 0o755);
+  }
+
+  checkHook(name, body) {
+    const path = join(this.dir, `${name}.check-hook`);
+    if (body === null) {
+      rmSync(path, { force: true });
+      return;
+    }
+    writeFileSync(path, `#!/bin/sh\n${body}\n`);
+    chmodSync(path, 0o755);
+  }
+
+  focusedHook(name, body) {
+    const path = join(this.dir, `${name}.focused-hook`);
+    if (body === null) {
+      rmSync(path, { force: true });
+      return;
+    }
+    writeFileSync(path, `#!/bin/sh\n${body}\n`);
+    chmodSync(path, 0o755);
+  }
+
+  routeCalls(name) {
+    return readdirSync(this.dir)
+      .filter((file) => file.startsWith(`${name}.route-prompt.`))
+      .sort()
+      .map((file) => {
+        const pid = file.slice(`${name}.route-prompt.`.length);
+        return {
+          prompt: this.read(file),
+          args: this.read(`${name}.route-args.${pid}`).trim(),
+        };
+      });
+  }
+
+  forgetRouteCalls(name) {
+    for (const file of readdirSync(this.dir)) {
+      if (file.startsWith(`${name}.route-prompt`) || file.startsWith(`${name}.route-args`)) {
+        rmSync(join(this.dir, file), { force: true });
+      }
+    }
   }
 
   checks(name, reply) {
@@ -281,8 +394,13 @@ exit ${code}
   }
 
   /** Run the command line in `cwd`; resolves with its exit code and output. */
-  cli(cwd, args, input = undefined) {
-    const ran = spawnSync(process.execPath, [SCRIPT, ...args], { cwd, env: this.safeEnv(), encoding: "utf8", input });
+  cli(cwd, args, input = undefined, extraEnv = {}) {
+    const ran = spawnSync(process.execPath, [SCRIPT, ...args], {
+      cwd,
+      env: this.safeEnv(extraEnv),
+      encoding: "utf8",
+      input,
+    });
     return { code: ran.status, stdout: ran.stdout, stderr: ran.stderr };
   }
 
@@ -2239,5 +2357,1263 @@ describe("re-review", () => {
     // Older than the whole change, it is still one for later.
     assert.equal(placed({ ...older, cause: "before", reviewedFound: true })[0], "follow_up");
     assert.ok(WITHHELD_AS.includes("outside_fix") && WITHHELD_AS[0] === "resolved");
+  });
+});
+
+// --- Second-opinion shadow trial (opt-in) ---
+
+function focusedItem(title, file, line) {
+  return {
+    title,
+    file,
+    line,
+    input: "CANARY_SECRET_INPUT=token123",
+    trace: `${file}:${line} emits unfiltered secret`,
+    consequence: "Secret leak via new output",
+  };
+}
+
+describe("second-opinion shadow trial", () => {
+  test("addedFiles includes only newly added tracked files and respects renames", () => {
+    const dir = repository();
+    // Disable git's default rename detection in repo config to verify `-M`
+    // still detects renames and keeps them out of `addedFiles`.
+    sh(dir, "git config diff.renames false");
+    sh(dir, "git commit -q -am uncommitted_edit");
+    sh(dir, "git checkout -q main");
+    writeFileSync(
+      join(dir, "src/old_route.rs"),
+      "fn route() {\n    let x = 1;\n    let y = 2;\n    let z = 3;\n}\n",
+    );
+    sh(dir, "git add src/old_route.rs && git commit -q -m add_old_route");
+    sh(dir, "git checkout -q work && git rebase -q main");
+    sh(dir, "git mv src/old_route.rs src/renamed_route.rs");
+    writeFileSync(join(dir, "src/staged_new.rs"), "fn staged() {}\n");
+    sh(dir, "git add src/staged_new.rs");
+    // Untracked file remains outside the reviewed diff.
+    writeFileSync(join(dir, "src/untracked_new.rs"), "fn untracked() {}\n");
+
+    const added = scopeOf(dir).addedFiles();
+    assert.ok(added.has("src/new.rs"), [...added].join(", "));
+    assert.ok(added.has("src/staged_new.rs"), [...added].join(", "));
+    assert.ok(!added.has("src/renamed_route.rs"), "renamed file must not count as added");
+    assert.ok(!added.has("src/lib.rs"), "modified file must not count as added");
+    assert.ok(!added.has("src/untracked_new.rs"), "untracked file must not count as added");
+    assert.ok(!added.has("scratch.txt"), "untracked file must not count as added");
+  });
+
+  test("routeCheckPrompt adds the route comparison question and omits the first verdict", () => {
+    const scope = scopeOf(repository());
+    const f = {
+      id: "F3",
+      tier: "follow_up",
+      severity: "major",
+      title: "Digest endpoint skips redaction",
+      file: "src/new.rs",
+      line: 1,
+      failureScenario: "Input: secret token reaches digest response",
+      evidence: "fn new() {}",
+      focused: true,
+      why: "FIRST_VERDICT_WHY_CANARY",
+      check: {
+        holds: "yes",
+        cause: "before",
+        intent: "none",
+        why: "FIRST_CHECKER_EXPLANATION_CANARY",
+      },
+    };
+    const prompt = routeCheckPrompt(scope, "Add digest route", [f]);
+    const normal = checkPrompt(scope, null, "Add digest route", [f]);
+    const routeQ =
+      "Compare the described entry point, recipient, guard and effect at base and head for the same input. In why, cite the base route and head route or explain which route is absent. An equivalent interface under a new name is the same path. An old helper, storage location or exposure through a different channel alone does not establish before. A new output that reaches an unchanged weakness is new_path, even if some other output already exposed the value. Reserve change for a faulty edit or an explicit unmet requirement. If the route cannot be traced, answer unsure to holds.";
+    assert.ok(!normal.includes(routeQ), "standard checker prompt must stay unchanged");
+    assert.ok(prompt.includes(`${routeQ}\n\n3. \`intent\`:`), prompt);
+    assert.ok(prompt.includes("> Add digest route\n"), prompt);
+    assert.ok(prompt.includes('"key": "F3"'), prompt);
+    assert.ok(prompt.includes("Digest endpoint skips redaction"), prompt);
+    assert.ok(!prompt.includes("FIRST_VERDICT_WHY_CANARY"), prompt);
+    assert.ok(!prompt.includes("FIRST_CHECKER_EXPLANATION_CANARY"), prompt);
+    assert.ok(!prompt.includes("follow_up"), prompt);
+    assert.equal(prompt.replace(`${routeQ}\n\n`, ""), normal);
+  });
+
+  test("classifySecondOpinionVerdict caps both raw Fix and raw Ask at would_ask", () => {
+    assert.deepEqual(classifySecondOpinionVerdict("yes", "new_path", "none", false), {
+      rawTier: "ask",
+      proposedAction: "would_ask",
+    });
+    assert.deepEqual(classifySecondOpinionVerdict("yes", "change", "none", false), {
+      rawTier: "fix",
+      proposedAction: "would_ask",
+    });
+    assert.deepEqual(classifySecondOpinionVerdict("yes", "change", "stated", true), {
+      rawTier: "ask",
+      proposedAction: "would_ask",
+    });
+    assert.deepEqual(classifySecondOpinionVerdict("yes", "before", "none", false), {
+      rawTier: "follow_up",
+      proposedAction: "keep_follow_up",
+    });
+    assert.deepEqual(classifySecondOpinionVerdict("yes", "before", "stated", true), {
+      rawTier: "withheld",
+      proposedAction: "keep_follow_up",
+    });
+    assert.deepEqual(classifySecondOpinionVerdict("no", "unclear", "none", false), {
+      rawTier: "withheld",
+      proposedAction: "keep_follow_up",
+    });
+    assert.deepEqual(classifySecondOpinionVerdict("unsure", "unclear", "none", false), {
+      rawTier: "withheld",
+      proposedAction: "keep_follow_up",
+    });
+    assert.deepEqual(classifySecondOpinionVerdict("yes", "unclear", "none", false), {
+      rawTier: null,
+      proposedAction: "keep_follow_up",
+    });
+  });
+
+  test("strict parser rejects negated tokens, concatenated objects, missing required fields, and duplicates", () => {
+    const ids = new Set(["F1", "F2", "F3", "F4", "F5"]);
+    const rawReply = JSON.stringify({
+      findings: [
+        { key: "f1", holds: "yes", cause: "new_path", intent: "none", why: "new route" },
+        { key: "F2", holds: "¬yes", cause: "new_path", intent: "none" },
+        { key: "F3", holds: "yes", cause: "before", intent: "none" },
+        { key: "F3", holds: "yes", cause: "new_path", intent: "none" },
+        { key: "F5", holds: "yes" },
+        { key: "F99", holds: "yes", cause: "change", intent: "none" },
+      ],
+    });
+    const parsed = parseSecondOpinionBatchAnswers(rawReply, ids);
+    assert.ok(parsed.ok);
+    assert.equal(parsed.ok.get("F1").ok.cause, "new_path");
+    assert.deepEqual(parsed.ok.get("F2"), { error: "malformed_answer" });
+    assert.deepEqual(parsed.ok.get("F3"), { error: "malformed_answer" });
+    assert.deepEqual(parsed.ok.get("F5"), { error: "malformed_answer" });
+    assert.equal(parsed.ok.has("F4"), false);
+    assert.equal(parsed.ok.has("F99"), false);
+
+    // Concatenated conflicting JSON objects are rejected whole as malformed.
+    const concat =
+      '{"findings":[{"key":"F1","holds":"no"}]}\n{"findings":[{"key":"F1","holds":"yes","cause":"new_path","intent":"none"}]}';
+    assert.deepEqual(parseSecondOpinionBatchAnswers(concat, ids), { error: "malformed_answer" });
+
+    // Punctuation-negated tokens like `!yes` are rejected as malformed.
+    const bang = '{"findings":[{"key":"F1","holds":"!yes","cause":"new_path","intent":"none"}]}';
+    assert.deepEqual(parseSecondOpinionBatchAnswers(bang, ids).ok.get("F1"), { error: "malformed_answer" });
+
+    // Holds=no allows omitted cause and intent.
+    const noHolds = '{"findings":[{"key":"F1","holds":"no"}]}';
+    assert.equal(parseSecondOpinionBatchAnswers(noHolds, ids).ok.get("F1").ok.holds, "no");
+
+    // Non-JSON or missing findings array fails the whole batch as malformed.
+    assert.deepEqual(parseSecondOpinionBatchAnswers("not json", ids), { error: "malformed_answer" });
+    assert.deepEqual(parseSecondOpinionBatchAnswers("{}", ids), { error: "malformed_answer" });
+  });
+
+  test("failure classifier, median, invalid UTF-8 recovery, symlink refusal, rotation, and reconciliation", () => {
+    assert.equal(classifySecondOpinionFailure("Codex did not finish within 15 minutes."), "timeout");
+    assert.equal(classifySecondOpinionFailure("request timed out"), "timeout");
+    assert.equal(classifySecondOpinionFailure("Codex is not available: codex is not installed."), "unavailable_model");
+    assert.equal(
+      classifySecondOpinionFailure("Codex exited with code 1: error: model `gpt-6.1-terra` not found"),
+      "unavailable_model",
+    );
+    assert.equal(classifySecondOpinionFailure("Codex exited with code 1: internal server error"), "error");
+
+    assert.equal(sortedMedian([]), null);
+    assert.equal(sortedMedian([100]), 100);
+    assert.equal(sortedMedian([100, 900]), 500);
+    assert.equal(sortedMedian([100, 300, 900]), 300);
+    assert.equal(sortedMedian([100, 200, 400, 900]), 300);
+
+    // Invalid UTF-8 line does not hide valid events in the same generation.
+    const dir = scratch("cr-so-utf8-");
+    const logPath = join(dir, "change-review-second-opinion.jsonl");
+    const valid = {
+      kind: "review",
+      schemaVersion: SECOND_OPINION_SCHEMA_VERSION,
+      reviewId: "cr-valid",
+      tsMs: 1_000,
+      agent: SECOND_OPINION_AGENT_NAME,
+      model: SECOND_OPINION_MODEL,
+      effort: SECOND_OPINION_EFFORT,
+      eligibleCount: 0,
+      batchesAttempted: 0,
+      batchesFailed: 0,
+      elapsedMs: 0,
+      status: "empty",
+      candidates: [],
+    };
+    appendSecondOpinionEvent(logPath, valid);
+    const raw = Buffer.concat([readFileSync(logPath), Buffer.from([0x7b, 0x22, 0x63, 0x22, 0x3a, 0xff, 0x7d, 0x0a])]);
+    writeFileSync(logPath, raw);
+    assert.deepEqual(readSecondOpinionEvents(logPath), [valid]);
+    assert.equal(secondOpinionStatus(logPath, true).reviewRecords, 1);
+    assert.equal(summarizeSecondOpinion(logPath).emptyReviews, 1);
+
+    // Log rotation preserves events across `.1` and active log.
+    const rotPath = join(scratch("cr-so-rot-"), "change-review-second-opinion.jsonl");
+    appendSecondOpinionEvent(rotPath, { ...valid, reviewId: "cr-rot-1" }, 10);
+    appendSecondOpinionEvent(rotPath, { ...valid, reviewId: "cr-rot-2" }, 10);
+    assert.ok(existsSync(secondOpinionRotatedPath(rotPath)));
+    assert.deepEqual(
+      readSecondOpinionEvents(rotPath).map((e) => e.reviewId),
+      ["cr-rot-1", "cr-rot-2"],
+    );
+
+    // Writer and reader refuse symlinks and leave symlink targets intact.
+    const symDir = scratch("cr-so-sym-");
+    const target = join(symDir, "unrelated.txt");
+    writeFileSync(target, "keep intact\n");
+    chmodSync(target, 0o644);
+    const symLog = join(symDir, "change-review-second-opinion.jsonl");
+    symlinkSync(target, symLog);
+    assert.throws(() => appendSecondOpinionEvent(symLog, valid), /Refusing to access/);
+    assert.equal(readFileSync(target, "utf8"), "keep intact\n");
+    assert.equal(statSync(target).mode & 0o777, 0o644);
+    assert.deepEqual(readSecondOpinionEvents(symLog), []);
+    assert.equal(secondOpinionStatus(symLog, true).sizeBytes, 0);
+
+    // Reconciliation never restores an undone decision or double-counts direct log.
+    const raceLog = join(scratch("cr-so-race-"), "change-review-second-opinion.jsonl");
+    const candidate = {
+      findingId: "F1",
+      status: "answered",
+      holds: "yes",
+      cause: "new_path",
+      intent: "none",
+      rawTier: "ask",
+      proposedAction: "would_ask",
+      elapsedMs: 100,
+    };
+    const reviewRec = {
+      schemaVersion: SECOND_OPINION_SCHEMA_VERSION,
+      reviewId: "cr-race",
+      tsMs: 1_000,
+      agent: SECOND_OPINION_AGENT_NAME,
+      model: SECOND_OPINION_MODEL,
+      effort: SECOND_OPINION_EFFORT,
+      eligibleCount: 1,
+      batchesAttempted: 1,
+      batchesFailed: 0,
+      elapsedMs: 100,
+      status: "completed",
+      candidates: [candidate],
+    };
+    appendSecondOpinionReviewAndReconcile(raceLog, reviewRec, () => [["F1", "here"]]);
+    recordSecondOpinionOwnerDecision(raceLog, "cr-race", "F1", "here");
+    assert.equal(secondOpinionStatus(raceLog, true).ownerDecisionRecords, 1);
+
+    recordSecondOpinionOwnerDecision(raceLog, "cr-race", "F1", "undo");
+    reconcileSecondOpinionOwnerDecisionsLocked(raceLog, "cr-race", [candidate], [["F1", "ticket"]]);
+    const summary = summarizeSecondOpinion(raceLog);
+    assert.equal(summary.ownerDecisionsMatched, 0);
+    assert.equal(summary.candidates[0].ownerAction, undefined);
+  });
+
+  test("eligibility matches screen route rule and config opt-in is default-off and strict", () => {
+    const added = new Set(["src/new_route.rs"]);
+    const baseFollowUp = (id, file, extra = {}) => ({
+      id,
+      tier: "follow_up",
+      severity: "major",
+      title: "New output skips redaction",
+      file,
+      line: 12,
+      failureScenario: "Secret reaches new output.",
+      focused: true,
+      check: { holds: "yes", cause: "before", intent: "none" },
+      ...extra,
+    });
+
+    assert.equal(secondOpinionIsEligible(baseFollowUp("F1", "src/new_route.rs"), added), true);
+    assert.equal(
+      secondOpinionIsEligible(
+        baseFollowUp("F2", "src/new_route.rs", { check: { holds: "yes", cause: "before", intent: "required_otherwise" } }),
+        added,
+      ),
+      true,
+    );
+    assert.equal(
+      secondOpinionIsEligible(
+        baseFollowUp("F3", "src/new_route.rs", { check: { holds: "yes", cause: "before", intent: "stated" } }),
+        added,
+      ),
+      false,
+    );
+    assert.equal(secondOpinionIsEligible(baseFollowUp("F4", "src/new_route.rs", { focused: false }), added), false);
+    assert.equal(secondOpinionIsEligible(baseFollowUp("F5", "src/renamed.rs"), added), false);
+    assert.equal(secondOpinionIsEligible(baseFollowUp("F6", "src/new_route.rs", { architecture: true }), added), false);
+    assert.equal(
+      secondOpinionIsEligible(
+        baseFollowUp("F7", "src/new_route.rs", { carried: { review: "cr-prev", id: "F1", rounds: 1, standing: "unchanged" } }),
+        added,
+      ),
+      false,
+    );
+
+    // Candidate cap matches MAX_CHECKED (40).
+    const many = Array.from({ length: 45 }, (_, i) => baseFollowUp(`F${i + 1}`, "src/new_route.rs"));
+    assert.equal(secondOpinionEligibleCandidates(many, added).length, 40);
+
+    // Config opt-in is default-off, strict boolean, symlink-safe, and supports env override.
+    const repo = repository();
+    assert.equal(secondOpinionEnabled(repo, {}), false);
+    assert.equal(existsSync(secondOpinionConfigPath(repo)), false);
+    setSecondOpinionEnabled(repo, true);
+    assert.equal(secondOpinionEnabled(repo, {}), true);
+    assert.equal(statSync(secondOpinionConfigPath(repo)).mode & 0o777, 0o600);
+    setSecondOpinionEnabled(repo, false);
+    assert.equal(secondOpinionEnabled(repo, {}), false);
+
+    // Malformed config value ("yes") is treated as disabled.
+    writeFileSync(secondOpinionConfigPath(repo), JSON.stringify({ changeReviewSecondOpinion: "yes" }));
+    assert.equal(secondOpinionEnabled(repo, {}), false);
+
+    // Env override works strictly (`1`/`true` vs `0`/`false`, malformed ignored as false).
+    assert.equal(secondOpinionEnabled(repo, { CHANGE_REVIEW_SECOND_OPINION: "1" }), true);
+    assert.equal(secondOpinionEnabled(repo, { CHANGE_REVIEW_SECOND_OPINION: "true" }), true);
+    assert.equal(secondOpinionEnabled(repo, { CHANGE_REVIEW_SECOND_OPINION: "yes" }), false);
+    setSecondOpinionEnabled(repo, true);
+    assert.equal(secondOpinionEnabled(repo, { CHANGE_REVIEW_SECOND_OPINION: "0" }), false);
+    assert.equal(secondOpinionEnabled(repo, { CHANGE_REVIEW_SECOND_OPINION: "false" }), false);
+
+    // Pinned Codex invocation args include read-only, ephemeral, gpt-6.1-terra, medium effort.
+    assert.deepEqual(secondOpinionArgs(), [
+      "exec",
+      "--sandbox",
+      "read-only",
+      "--skip-git-repo-check",
+      "--ephemeral",
+      "-m",
+      "gpt-6.1-terra",
+      "-c",
+      'model_reasoning_effort="medium"',
+      "-",
+    ]);
+  });
+
+  test("off by default, on keeps visible outputs identical, logs metadata only, and tracks owner decisions", () => {
+    const setupRepo = () => {
+      const repo = repository();
+      writeFileSync(join(repo, "src/new_b.rs"), "fn b() { /* CANARY_SOURCE_CODE */ }\n");
+      sh(repo, "git add src/new_b.rs");
+      return repo;
+    };
+
+    const installAgents = () => {
+      const agents = new Agents();
+      agents.install("claude", review([finding("Number lost", 20, "wrong_result", "normal_use")]), NO_PAIRS);
+      agents.install("codex", review([]), NO_PAIRS);
+      agents.focused("codex", {
+        filters: [],
+        outputs: ["src/new.rs", "src/new_b.rs"],
+        findings: [
+          focusedItem("CANARY_TITLE_NEW_RECIPIENT", "src/new.rs", 1),
+          focusedItem("CANARY_TITLE_FAULTY_EDIT", "src/new_b.rs", 1),
+        ],
+      });
+      agents.checks("claude", {
+        findings: [
+          { key: "F1", holds: "yes", cause: "change", intent: "none", why: "Confirmed fix on modified file." },
+          { key: "F2", holds: "yes", cause: "before", intent: "none", why: "CANARY_FIRST_VERDICT_WHY_A" },
+          { key: "F3", holds: "yes", cause: "before", intent: "none", why: "CANARY_FIRST_VERDICT_WHY_B" },
+        ],
+      });
+      agents.readings("claude", { findings: [{ key: "F1", reading: "one" }] });
+      agents.route("codex", {
+        findings: [
+          {
+            key: "F2",
+            holds: "yes",
+            cause: "new_path",
+            intent: "none",
+            hand_off: "ask",
+            why: "CANARY_RAW_RESPONSE_NEW_PATH",
+          },
+          {
+            key: "F3",
+            holds: "yes",
+            cause: "change",
+            intent: "none",
+            hand_off: "fix",
+            why: "CANARY_RAW_RESPONSE_FAULTY_EDIT",
+          },
+        ],
+      });
+      return agents;
+    };
+
+    // 1. Default (OFF): no second-opinion call, no metrics file created.
+    const repoOff = setupRepo();
+    const agentsOff = installAgents();
+    const ranOff = agentsOff.cli(repoOff, ["review", "--json", "--request", "CANARY_USER_REQUEST add new routes"]);
+    assert.equal(ranOff.code, 0, ranOff.stderr);
+    const outOff = JSON.parse(ranOff.stdout);
+    const reportOff = loadReport(join(repoOff, ".change-review"), outOff.review.id);
+    assert.equal(agentsOff.routeCalls("codex").length, 0);
+    assert.equal(agentsOff.routeCalls("claude").length, 0);
+    assert.equal(existsSync(secondOpinionLogPath(repoOff)), false);
+
+    // 2. Opt-in (ON): exact same visible report, ordering, notes, markdown, text, and JSON.
+    const repoOn = setupRepo();
+    const agentsOn = installAgents();
+    setSecondOpinionEnabled(repoOn, true);
+    const ranOn = agentsOn.cli(repoOn, ["review", "--json", "--request", "CANARY_USER_REQUEST add new routes"]);
+    assert.equal(ranOn.code, 0, ranOn.stderr);
+    const outOn = JSON.parse(ranOn.stdout);
+    const reportOn = loadReport(join(repoOn, ".change-review"), outOn.review.id);
+
+    assert.deepEqual(reportOn.findings, reportOff.findings);
+    assert.deepEqual(reportOn.notes, reportOff.notes);
+    assert.deepEqual(reportOn.reviewers, reportOff.reviewers);
+    assert.deepEqual(reportOn.focused, reportOff.focused);
+    assert.equal(reportOn.checker, reportOff.checker);
+    assert.deepEqual(reportOn.round, reportOff.round);
+    assert.equal(outOn.whatToDo, outOff.whatToDo);
+    assert.deepEqual(outOn.followUps, outOff.followUps);
+    const normOn = { ...reportOn, id: reportOff.id, worktree: reportOff.worktree, repository: reportOff.repository, createdAtMs: reportOff.createdAtMs, base: reportOff.base, head: reportOff.head };
+    assert.equal(reportMarkdown(normOn), reportMarkdown(reportOff));
+    assert.equal(reportText(normOn), reportText(reportOff));
+    // Both follow-ups stay in follow_up (never promoted to ask or fix).
+    assert.equal(reportOn.findings.filter((f) => f.tier === "follow_up").length, 2);
+
+    // Verify exact independent invocation of `gpt-6.1-terra` medium without first verdict.
+    const soCalls = agentsOn.routeCalls("codex");
+    assert.equal(soCalls.length, 1);
+    assert.equal(agentsOn.routeCalls("claude").length, 0);
+    assert.equal(
+      soCalls[0].args,
+      'exec --sandbox read-only --skip-git-repo-check --ephemeral -m gpt-6.1-terra -c model_reasoning_effort="medium" -',
+    );
+    assert.ok(soCalls[0].prompt.includes("CANARY_USER_REQUEST"));
+    assert.ok(soCalls[0].prompt.includes("CANARY_TITLE_NEW_RECIPIENT"));
+    assert.ok(soCalls[0].prompt.includes("CANARY_TITLE_FAULTY_EDIT"));
+    assert.ok(!soCalls[0].prompt.includes("CANARY_FIRST_VERDICT_WHY_A"));
+    assert.ok(!soCalls[0].prompt.includes("CANARY_FIRST_VERDICT_WHY_B"));
+    assert.ok(!soCalls[0].prompt.includes("follow_up"));
+
+    // Verify private JSONL metrics without source code, prompts, paths, or raw responses.
+    const logPath = secondOpinionLogPath(repoOn);
+    assert.equal(statSync(logPath).mode & 0o777, 0o600);
+    const rawLog = readFileSync(logPath, "utf8");
+    for (const forbidden of [
+      "CANARY_SOURCE_CODE",
+      "CANARY_SECRET_INPUT",
+      "CANARY_USER_REQUEST",
+      "CANARY_TITLE_NEW_RECIPIENT",
+      "CANARY_TITLE_FAULTY_EDIT",
+      "CANARY_RAW_RESPONSE_NEW_PATH",
+      "CANARY_RAW_RESPONSE_FAULTY_EDIT",
+      "CANARY_FIRST_VERDICT_WHY_A",
+      "src/new.rs",
+      "src/new_b.rs",
+    ]) {
+      assert.ok(!rawLog.includes(forbidden), `metrics leaked ${forbidden}: ${rawLog}`);
+    }
+
+    const events = readSecondOpinionEvents(logPath);
+    assert.equal(events.length, 1);
+    const rec = events[0];
+    assert.equal(rec.kind, "review");
+    assert.equal(rec.reviewId, reportOn.id);
+    assert.equal(rec.model, SECOND_OPINION_MODEL);
+    assert.equal(rec.effort, SECOND_OPINION_EFFORT);
+    assert.equal(rec.status, "completed");
+    assert.equal(rec.eligibleCount, 2);
+    assert.equal(rec.candidates.length, 2);
+    assert.equal(rec.candidates[0].findingId, "F2");
+    assert.equal(rec.candidates[0].cause, "new_path");
+    assert.equal(rec.candidates[0].rawTier, "ask");
+    assert.equal(rec.candidates[0].proposedAction, "would_ask");
+    // Raw Fix is capped at `would_ask`.
+    assert.equal(rec.candidates[1].findingId, "F3");
+    assert.equal(rec.candidates[1].cause, "change");
+    assert.equal(rec.candidates[1].rawTier, "fix");
+    assert.equal(rec.candidates[1].proposedAction, "would_ask");
+
+    // Subsequent owner decisions are recorded without leaking references, and undo works cleanly.
+    assert.equal(
+      agentsOn.cli(repoOn, ["follow-up", reportOn.id, "F2", "ticket", "https://linear.app/secret/TEM-999"]).code,
+      0,
+    );
+    const rawAfter = readFileSync(logPath, "utf8");
+    assert.ok(!rawAfter.includes("TEM-999"), rawAfter);
+    let summary = summarizeSecondOpinion(logPath);
+    assert.equal(summary.ownerDecisionsMatched, 1);
+    assert.equal(summary.candidates[0].ownerAction, "ticket");
+
+    assert.equal(agentsOn.cli(repoOn, ["follow-up", reportOn.id, "F2", "undo"]).code, 0);
+    summary = summarizeSecondOpinion(logPath);
+    assert.equal(summary.ownerDecisionsMatched, 0);
+    assert.equal(summary.candidates[0].ownerAction, undefined);
+    const ownerRecordsAfterUndo = secondOpinionStatus(logPath, true).ownerDecisionRecords;
+    // Undoing an already-absent decision does not add a spurious record.
+    assert.equal(agentsOn.cli(repoOn, ["follow-up", reportOn.id, "F2", "undo"]).code, 0);
+    assert.equal(secondOpinionStatus(logPath, true).ownerDecisionRecords, ownerRecordsAfterUndo);
+
+    // Turning the trial off stops recording new owner decisions.
+    setSecondOpinionEnabled(repoOn, false);
+    assert.equal(agentsOn.cli(repoOn, ["follow-up", reportOn.id, "F2", "here", "abc1234"]).code, 0);
+    assert.equal(secondOpinionStatus(logPath, false).ownerDecisionRecords, ownerRecordsAfterUndo);
+
+    // When the trial was OFF, deciding a follow-up does not create the trial log.
+    assert.equal(agentsOff.cli(repoOff, ["follow-up", reportOff.id, "F2", "discard"]).code, 0);
+    assert.equal(existsSync(secondOpinionLogPath(repoOff)), false);
+  });
+
+  test("excludes renamed, prior dismissed, explicit intent, non-focused, and modified-file findings and counts empty reviews", () => {
+    const repo = repository();
+    sh(repo, "git commit -q -am uncommitted_edit");
+    sh(repo, "git checkout -q main");
+    writeFileSync(
+      join(repo, "src/existing_route.rs"),
+      "fn route() {\n    let a = 1;\n    let b = 2;\n    let c = 3;\n}\n",
+    );
+    sh(repo, "git add src/existing_route.rs && git commit -q -m existing_route");
+    sh(repo, "git checkout -q work && git rebase -q main");
+    sh(repo, "git mv src/existing_route.rs src/renamed_route.rs");
+    sh(repo, "git config diff.renames false");
+
+    setSecondOpinionEnabled(repo, true);
+
+    // Record a prior dismissal for "Already dismissed route" in `src/new.rs`.
+    const priorDir = join(repo, ".change-review");
+    saveReport(priorDir, {
+      schemaVersion: 2,
+      id: "cr-prior",
+      worktree: repo,
+      repository: repo,
+      baseName: "main",
+      base: "different-base-sha",
+      head: "head",
+      createdAtMs: 1,
+      filesChanged: 1,
+      additions: 1,
+      deletions: 0,
+      reviewers: [],
+      findings: [
+        {
+          id: "F1",
+          tier: "follow_up",
+          severity: "major",
+          title: "Already dismissed route",
+          file: "src/new.rs",
+          line: 1,
+          failureScenario: "Input: secret\nsrc/new.rs:1\nSecret leak",
+          consequence: "secret_leak",
+          trigger: "unusual",
+          origin: "introduced",
+          evidence: "",
+          rule: "",
+          security: true,
+          focused: true,
+          reviewers: ["Codex"],
+          corroborated: false,
+          grounded: false,
+          why: "",
+        },
+      ],
+      notes: [],
+    });
+    followUp(priorDir, "cr-prior", "F1", "discard", null, repo);
+
+    // Install a custom claude stand-in that deterministically answers check keys by title
+    // and pairs "Already dismissed route" against prior decision B1.
+    const agents = new Agents();
+    agents.install("codex", review([]), NO_PAIRS);
+    agents.focused("codex", {
+      filters: [],
+      outputs: [],
+      findings: [
+        focusedItem("Renamed route leak", "src/renamed_route.rs", 1),
+        focusedItem("Already dismissed route", "src/new.rs", 1),
+        focusedItem("Explicitly intended route", "src/new.rs", 1),
+        focusedItem("Modified file leak", "src/lib.rs", 20),
+      ],
+    });
+    const claudeScript = `#!${process.execPath}
+const fs = require("node:fs");
+const prompt = fs.readFileSync(0, "utf8");
+if (prompt.startsWith("Two reviewers reviewed")) {
+  const m = prompt.match(/^- A(\\d+): Already dismissed route/m);
+  const pairs = m ? [{ a: "A" + m[1], b: "B1" }] : [];
+  process.stdout.write(JSON.stringify({ pairs }));
+} else if (prompt.startsWith("You are deciding which review findings")) {
+  const start = prompt.indexOf("\`\`\`json\\n") + 8;
+  const end = prompt.indexOf("\\n\`\`\`", start);
+  const items = JSON.parse(prompt.slice(start, end));
+  const findings = items.map((item) =>
+    item.title === "Explicitly intended route"
+      ? { key: item.key, holds: "yes", cause: "before", intent: "stated", quote: "not in file", source: "src/new.rs:1" }
+      : { key: item.key, holds: "yes", cause: "before", intent: "none" }
+  );
+  process.stdout.write(JSON.stringify({ findings }));
+} else if (prompt.startsWith("You are helping order")) {
+  process.stdout.write(JSON.stringify({ findings: [] }));
+} else {
+  process.stdout.write(JSON.stringify({
+    summary: "Checked.",
+    findings: [{
+      title: "Non focused finding in new file",
+      file: "src/new.rs", line: 1,
+      caused_by_file: "src/new.rs", caused_by_line: 1,
+      failure_scenario: "General finding",
+      consequence: "wrong_result", trigger: "normal_use",
+      origin: "introduced", evidence: "fn new() {}",
+      rule: "", security: false
+    }]
+  }));
+}
+`;
+    const claudeBin = join(agents.bin, "claude");
+    writeFileSync(claudeBin, claudeScript);
+    chmodSync(claudeBin, 0o755);
+
+    const ran = agents.cli(repo, ["review", "--json", "--full"]);
+    assert.equal(ran.code, 0, ran.stderr);
+    const out = JSON.parse(ran.stdout);
+    const reportA = loadReport(priorDir, out.review.id);
+    assert.equal(reportA.findings.filter((f) => f.tier === "follow_up").length, 4);
+    assert.ok(
+      reportA.findings.some(
+        (f) => f.title === "Already dismissed route" && f.tier === "withheld" && f.withheldAs === "already_decided",
+      ),
+    );
+    // Zero qualified -> NO call to gpt-6.1-terra, and empty review IS counted.
+    assert.equal(agents.routeCalls("codex").length, 0);
+    const summaryEmpty = summarizeSecondOpinion(secondOpinionLogPath(repo));
+    assert.equal(summaryEmpty.reviewsTotal, 1);
+    assert.equal(summaryEmpty.emptyReviews, 1);
+    assert.equal(summaryEmpty.reviewsWithCandidates, 0);
+
+    // Case B: Equivalent route in newly added file -> eligible, model returns `before` -> `keep_follow_up`.
+    const repoEquiv = repository();
+    setSecondOpinionEnabled(repoEquiv, true);
+    const agentsEquiv = new Agents();
+    agentsEquiv.install("claude", review([]), NO_PAIRS);
+    agentsEquiv.install("codex", review([]), NO_PAIRS);
+    agentsEquiv.focused("codex", {
+      filters: [],
+      outputs: [],
+      findings: [focusedItem("Equivalent new name route", "src/new.rs", 1)],
+    });
+    agentsEquiv.checks("claude", {
+      findings: [{ key: "F1", holds: "yes", cause: "before", intent: "none" }],
+    });
+    agentsEquiv.route("codex", {
+      findings: [{ key: "F1", holds: "yes", cause: "before", intent: "none" }],
+    });
+    const ranEquiv = agentsEquiv.cli(repoEquiv, ["review", "--json"]);
+    assert.equal(ranEquiv.code, 0, ranEquiv.stderr);
+    assert.equal(agentsEquiv.routeCalls("codex").length, 1);
+    const summaryEquiv = summarizeSecondOpinion(secondOpinionLogPath(repoEquiv));
+    assert.equal(summaryEquiv.reviewsTotal, 1);
+    assert.equal(summaryEquiv.emptyReviews, 0);
+    assert.equal(summaryEquiv.reviewsWithCandidates, 1);
+    assert.equal(summaryEquiv.keepFollowUpTotal, 1);
+    assert.equal(summaryEquiv.wouldAskTotal, 0);
+    assert.equal(summaryEquiv.causes.before, 1);
+  });
+
+  test("skips re-reviews, --full re-runs on same base, incomplete first reviews, and splits >8 candidates into batches", () => {
+    // 1. Incomplete first review (one reviewer fails) -> skipped, no call, no log.
+    const repoInc = repository();
+    setSecondOpinionEnabled(repoInc, true);
+    const agentsInc = new Agents();
+    agentsInc.install("claude", "quota exceeded", NO_PAIRS, 1);
+    agentsInc.install("codex", review([]), NO_PAIRS);
+    agentsInc.focused("codex", {
+      filters: [],
+      outputs: [],
+      findings: [focusedItem("Leak in new file", "src/new.rs", 1)],
+    });
+    agentsInc.checks("codex", {
+      findings: [{ key: "F1", holds: "yes", cause: "before", intent: "none" }],
+    });
+    assert.equal(agentsInc.cli(repoInc, ["review", "--json"]).code, 0);
+    assert.equal(agentsInc.routeCalls("codex").length, 0);
+    assert.equal(existsSync(secondOpinionLogPath(repoInc)), false);
+
+    // 2. Complete first review -> 1 call; then edit + re-review -> skipped; then --full on same base -> skipped.
+    const repo = repository();
+    setSecondOpinionEnabled(repo, true);
+    const agents = new Agents();
+    agents.install("claude", review([]), NO_PAIRS);
+    agents.install("codex", review([]), NO_PAIRS);
+    agents.focused("codex", {
+      filters: [],
+      outputs: [],
+      findings: [focusedItem("Leak in new file", "src/new.rs", 1)],
+    });
+    agents.checks("claude", {
+      findings: [{ key: "F1", holds: "yes", cause: "before", intent: "none" }],
+    });
+    agents.route("codex", {
+      findings: [{ key: "F1", holds: "yes", cause: "new_path", intent: "none" }],
+    });
+
+    const first = agents.reviewAgain(repo);
+    assert.ok(first.round.fullBecause);
+    assert.equal(agents.routeCalls("codex").length, 1);
+
+    writeFileSync(join(repo, "src/new.rs"), "fn new() { let x = 1; }\n");
+    const second = agents.reviewAgain(repo);
+    assert.equal(second.round.previous, first.id);
+    assert.equal(agents.routeCalls("codex").length, 1);
+
+    const fullRerun = agents.reviewAgain(repo, ["--full"]);
+    assert.ok(fullRerun.round.fullBecause);
+    assert.equal(agents.routeCalls("codex").length, 1);
+    assert.equal(readSecondOpinionEvents(secondOpinionLogPath(repo)).length, 1);
+
+    // 3. Missing per-finding reading answer makes baseline incomplete -> skipped.
+    const repoMr = repository();
+    setSecondOpinionEnabled(repoMr, true);
+    const agentsMr = new Agents();
+    agentsMr.install("claude", review([finding("Number lost", 20, "wrong_result", "normal_use")]), NO_PAIRS);
+    agentsMr.install("codex", review([]), NO_PAIRS);
+    agentsMr.focused("codex", {
+      filters: [],
+      outputs: [],
+      findings: [focusedItem("Leak in new file", "src/new.rs", 1)],
+    });
+    agentsMr.checks("claude", {
+      findings: [
+        { key: "F1", holds: "yes", cause: "change", intent: "none" },
+        { key: "F2", holds: "yes", cause: "before", intent: "none" },
+      ],
+    });
+    // Omit F1 from reading reply (valid JSON, missing item).
+    agentsMr.readings("claude", { findings: [] });
+    assert.equal(agentsMr.cli(repoMr, ["review", "--json"]).code, 0);
+    assert.equal(agentsMr.routeCalls("codex").length, 0);
+    assert.equal(existsSync(secondOpinionLogPath(repoMr)), false);
+
+    // 4. Batch limits: 9 eligible findings split into 2 batches (8 + 1).
+    const repoBatch = repository();
+    setSecondOpinionEnabled(repoBatch, true);
+    const agentsBatch = new Agents();
+    agentsBatch.install("claude", review([]), NO_PAIRS);
+    agentsBatch.install("codex", review([]), NO_PAIRS);
+    const nine = Array.from({ length: 9 }, (_, i) => focusedItem(`Leak ${i + 1}`, "src/new.rs", 1));
+    agentsBatch.focused("codex", { filters: [], outputs: [], findings: nine });
+    const allNineBefore = Array.from({ length: 9 }, (_, i) => ({
+      key: `F${i + 1}`,
+      holds: "yes",
+      cause: "before",
+      intent: "none",
+    }));
+    agentsBatch.checks("claude", { findings: allNineBefore });
+    const allNineNewPath = Array.from({ length: 9 }, (_, i) => ({
+      key: `F${i + 1}`,
+      holds: "yes",
+      cause: "new_path",
+      intent: "none",
+    }));
+    agentsBatch.route("codex", { findings: allNineNewPath });
+    assert.equal(agentsBatch.cli(repoBatch, ["review", "--json"]).code, 0);
+    assert.equal(agentsBatch.routeCalls("codex").length, 2);
+    const batchEvents = readSecondOpinionEvents(secondOpinionLogPath(repoBatch));
+    assert.equal(batchEvents.length, 1);
+    assert.equal(batchEvents[0].eligibleCount, 9);
+    assert.equal(batchEvents[0].batchesAttempted, 2);
+    assert.equal(batchEvents[0].status, "completed");
+    assert.equal(batchEvents[0].candidates.filter((c) => c.proposedAction === "would_ask").length, 9);
+  });
+
+  test("isolates partial, malformed, timeout, unavailable model, and missing codex binary without fallback", async () => {
+    const runCase = (routeConfig) => {
+      const repo = repository();
+      writeFileSync(join(repo, "src/new_b.rs"), "fn b() {}\n");
+      sh(repo, "git add src/new_b.rs");
+      setSecondOpinionEnabled(repo, true);
+
+      const agents = new Agents();
+      agents.install("claude", review([]), NO_PAIRS);
+      agents.install("codex", review([]), NO_PAIRS);
+      agents.focused("codex", {
+        filters: [],
+        outputs: [],
+        findings: [focusedItem("Leak A", "src/new.rs", 1), focusedItem("Leak B", "src/new_b.rs", 1)],
+      });
+      agents.checks("claude", {
+        findings: [
+          { key: "F1", holds: "yes", cause: "before", intent: "none" },
+          { key: "F2", holds: "yes", cause: "before", intent: "none" },
+        ],
+      });
+      agents.route("codex", routeConfig.reply, { code: routeConfig.code ?? 0, stderr: routeConfig.stderr ?? "" });
+
+      const ran = agents.cli(repo, ["review", "--json"]);
+      assert.equal(ran.code, 0, ran.stderr);
+      const out = JSON.parse(ran.stdout);
+      const saved = loadReport(join(repo, ".change-review"), out.review.id);
+      assert.equal(saved.findings.filter((f) => f.tier === "follow_up").length, 2);
+      const events = readSecondOpinionEvents(secondOpinionLogPath(repo));
+      assert.equal(events.length, 1);
+      return { rec: events[0], agents };
+    };
+
+    // 1. Partial response: F1 answered as new_path, F2 omitted -> missing_answer.
+    const partial = runCase({
+      reply: { findings: [{ key: "F1", holds: "yes", cause: "new_path", intent: "none" }] },
+    });
+    assert.equal(partial.rec.status, "partial");
+    assert.equal(partial.rec.candidates[0].status, "answered");
+    assert.equal(partial.rec.candidates[0].proposedAction, "would_ask");
+    assert.equal(partial.rec.candidates[1].status, "failed");
+    assert.equal(partial.rec.candidates[1].proposedAction, undefined);
+    assert.equal(partial.rec.candidates[1].failureKind, "missing_answer");
+
+    // 2. Malformed JSON -> malformed_answer, NOT keep_follow_up.
+    const malformed = runCase({ reply: "not valid json" });
+    assert.equal(malformed.rec.status, "failed");
+    assert.equal(malformed.rec.failureKind, "malformed_answer");
+    assert.ok(
+      malformed.rec.candidates.every(
+        (c) => c.status === "failed" && c.proposedAction === undefined && c.failureKind === "malformed_answer",
+      ),
+    );
+
+    // 3. Timeout error -> timeout, 1 call, no retry/fallback.
+    const timedOut = runCase({ reply: "", code: 1, stderr: "request timed out" });
+    assert.equal(timedOut.rec.status, "failed");
+    assert.equal(timedOut.rec.failureKind, "timeout");
+    assert.equal(timedOut.agents.routeCalls("codex").length, 1);
+    assert.equal(timedOut.agents.routeCalls("claude").length, 0);
+
+    // 4. Unavailable model -> unavailable_model, never falls back to Claude or gpt-6.2-astra.
+    const unavail = runCase({ reply: "", code: 1, stderr: "error: model `gpt-6.1-terra` not found" });
+    assert.equal(unavail.rec.status, "failed");
+    assert.equal(unavail.rec.failureKind, "unavailable_model");
+    assert.equal(unavail.agents.routeCalls("codex").length, 1);
+    assert.equal(unavail.agents.routeCalls("claude").length, 0);
+    assert.ok(unavail.agents.routeCalls("codex")[0].args.includes("gpt-6.1-terra"));
+
+    // 5. Missing codex binary -> unavailable_model, zero fallback calls to Claude.
+    const repoNoCodex = repository();
+    const claudeOnly = new Agents();
+    claudeOnly.install("claude", review([]), NO_PAIRS);
+    const scopeSnap = scopeOf(repoNoCodex);
+    const tree = reviewedTree(repoNoCodex);
+    const fakeReport = {
+      schemaVersion: 2,
+      id: "cr-no-codex",
+      worktree: repoNoCodex,
+      repository: repoNoCodex,
+      baseName: scopeSnap.baseName,
+      base: scopeSnap.base,
+      head: scopeSnap.head,
+      createdAtMs: 1,
+      filesChanged: scopeSnap.files.length,
+      additions: scopeSnap.additions(),
+      deletions: scopeSnap.deletions(),
+      reviewers: [],
+      checker: "Claude",
+      reviewedTree: tree,
+      findings: [
+        {
+          id: "F1",
+          tier: "follow_up",
+          severity: "major",
+          title: "Leak",
+          file: "src/new.rs",
+          line: 1,
+          failureScenario: "Leak",
+          focused: true,
+          check: { holds: "yes", cause: "before", intent: "none" },
+        },
+      ],
+      notes: [],
+    };
+    const savedPath = process.env.PATH;
+    process.env.PATH = claudeOnly.safeEnv().PATH;
+    try {
+      await runSecondOpinionShadow(scopeSnap, fakeReport);
+    } finally {
+      process.env.PATH = savedPath;
+    }
+    assert.equal(claudeOnly.routeCalls("claude").length, 0);
+    const noCodexEvents = readSecondOpinionEvents(secondOpinionLogPath(repoNoCodex));
+    assert.equal(noCodexEvents.length, 1);
+    assert.equal(noCodexEvents[0].status, "failed");
+    assert.equal(noCodexEvents[0].failureKind, "unavailable_model");
+    assert.equal(noCodexEvents[0].candidates[0].failureKind, "unavailable_model");
+    assert.equal(noCodexEvents[0].candidates[0].proposedAction, undefined);
+  });
+
+  test("isolates stale snapshots before, during, and on zero-candidate runs", () => {
+    // Case 1: Worktree changes BEFORE shadow pass starts -> no model call, stale_snapshot.
+    {
+      const repo = repository();
+      setSecondOpinionEnabled(repo, true);
+      const agents = new Agents();
+      agents.install("claude", review([]), NO_PAIRS);
+      agents.install("codex", review([]), NO_PAIRS);
+      agents.focused("codex", {
+        filters: [],
+        outputs: [],
+        findings: [focusedItem("Leak", "src/new.rs", 1)],
+      });
+      agents.checks("claude", {
+        findings: [{ key: "F1", holds: "yes", cause: "before", intent: "none" }],
+      });
+      agents.checkHook("claude", `printf 'fn new() { /* mutated */ }\\n' > '${join(repo, "src/new.rs")}'`);
+      assert.equal(agents.cli(repo, ["review", "--json"]).code, 0);
+      assert.equal(agents.routeCalls("codex").length, 0);
+      const [rec] = readSecondOpinionEvents(secondOpinionLogPath(repo));
+      assert.equal(rec.status, "stale_snapshot");
+      assert.equal(rec.batchesAttempted, 0);
+      assert.equal(rec.candidates[0].failureKind, "stale_snapshot");
+      assert.equal(rec.candidates[0].proposedAction, undefined);
+    }
+
+    // Case 2: Worktree changes WHILE gpt-6.1-terra is running -> answer discarded as stale_snapshot.
+    {
+      const repo = repository();
+      setSecondOpinionEnabled(repo, true);
+      const agents = new Agents();
+      agents.install("claude", review([]), NO_PAIRS);
+      agents.install("codex", review([]), NO_PAIRS);
+      agents.focused("codex", {
+        filters: [],
+        outputs: [],
+        findings: [focusedItem("Leak", "src/new.rs", 1)],
+      });
+      agents.checks("claude", {
+        findings: [{ key: "F1", holds: "yes", cause: "before", intent: "none" }],
+      });
+      agents.route("codex", {
+        findings: [{ key: "F1", holds: "yes", cause: "new_path", intent: "none" }],
+      });
+      agents.routeHook("codex", `printf 'fn new() { /* midflight */ }\\n' > '${join(repo, "src/new.rs")}'`);
+      assert.equal(agents.cli(repo, ["review", "--json"]).code, 0);
+      assert.equal(agents.routeCalls("codex").length, 1);
+      const [rec] = readSecondOpinionEvents(secondOpinionLogPath(repo));
+      assert.equal(rec.status, "stale_snapshot");
+      assert.equal(rec.batchesAttempted, 1);
+      assert.equal(rec.candidates[0].failureKind, "stale_snapshot");
+      assert.equal(rec.candidates[0].proposedAction, undefined);
+    }
+
+    // Case 3: Worktree changes BEFORE shadow pass when 0 candidates qualify -> stale_snapshot, NOT empty.
+    {
+      const repo = repository();
+      setSecondOpinionEnabled(repo, true);
+      const agents = new Agents();
+      agents.install("claude", review([]), NO_PAIRS);
+      agents.install("codex", review([]), NO_PAIRS);
+      agents.focusedHook("codex", `printf 'fn new() { /* stale empty */ }\\n' > '${join(repo, "src/new.rs")}'`);
+      assert.equal(agents.cli(repo, ["review", "--json"]).code, 0);
+      assert.equal(agents.routeCalls("codex").length, 0);
+      const summary = summarizeSecondOpinion(secondOpinionLogPath(repo));
+      assert.equal(summary.reviewsTotal, 1);
+      assert.equal(summary.emptyReviews, 0);
+      assert.equal(summary.reviewsWithCandidates, 0);
+      assert.equal(summary.reviewsStaleSnapshot, 1);
+    }
+  });
+
+  test("records mid-shadow decisions via reconciliation and owner decisions on carried follow-ups", () => {
+    // Case 1: Decision made AFTER saveReport while gpt-6.1-terra is running is reconciled.
+    {
+      const repo = repository();
+      setSecondOpinionEnabled(repo, true);
+      const agents = new Agents();
+      agents.install("claude", review([]), NO_PAIRS);
+      agents.install("codex", review([]), NO_PAIRS);
+      agents.focused("codex", {
+        filters: [],
+        outputs: [],
+        findings: [focusedItem("Mid-shadow leak", "src/new.rs", 1)],
+      });
+      agents.checks("claude", {
+        findings: [{ key: "F1", holds: "yes", cause: "before", intent: "none" }],
+      });
+      agents.route("codex", {
+        findings: [{ key: "F1", holds: "yes", cause: "new_path", intent: "none" }],
+      });
+      // Report is already saved on disk; simulate owner deciding F1 mid-shadow.
+      agents.routeHook(
+        "codex",
+        `id=$('${process.execPath}' -e 'const fs=require("fs");const files=fs.readdirSync("${join(repo, ".change-review")}").filter(f=>f.startsWith("cr-")&&f.endsWith(".json"));process.stdout.write(files[0].slice(0,-5))')
+'${process.execPath}' '${SCRIPT}' follow-up "$id" F1 discard > /dev/null`,
+      );
+      assert.equal(agents.cli(repo, ["review", "--json"]).code, 0);
+      const summary = summarizeSecondOpinion(secondOpinionLogPath(repo));
+      assert.equal(summary.ownerDecisionsMatched, 1);
+      assert.equal(summary.candidates[0].ownerAction, "discard");
+    }
+
+    // Case 2: First review -> re-review carries Follow-up -> owner decides via re-review ID -> matches first review.
+    {
+      const repo = repository();
+      setSecondOpinionEnabled(repo, true);
+      const agents = new Agents();
+      agents.install("claude", review([]), NO_PAIRS);
+      agents.install("codex", review([]), NO_PAIRS);
+      agents.focused("codex", {
+        filters: [],
+        outputs: [],
+        findings: [focusedItem("Carried leak", "src/new.rs", 1)],
+      });
+      agents.checks("claude", {
+        findings: [{ key: "F1", holds: "yes", cause: "before", intent: "none" }],
+      });
+      agents.route("codex", {
+        findings: [{ key: "F1", holds: "yes", cause: "new_path", intent: "none" }],
+      });
+      const first = agents.reviewAgain(repo);
+      assert.equal(first.findings.filter((f) => f.tier === "follow_up").length, 1);
+
+      // Edit an unrelated file and run a re-review so F1 is carried forward.
+      const lib = readFileSync(join(repo, "src/lib.rs"), "utf8");
+      writeFileSync(join(repo, "src/lib.rs"), lib.replace("line 5\n", "line five\n"));
+      agents.focused("codex", { filters: [], outputs: [], findings: [] });
+      const second = agents.reviewAgain(repo);
+      assert.equal(second.round.previous, first.id);
+      const carriedFu = second.findings.find((f) => f.tier === "follow_up");
+      assert.equal(carriedFu.carried.review, first.id);
+
+      // Owner decides using the re-review's report ID -> logged against originating first review.
+      assert.equal(agents.cli(repo, ["follow-up", second.id, carriedFu.id, "ticket", "TEM-42"]).code, 0);
+      const summary = summarizeSecondOpinion(secondOpinionLogPath(repo));
+      assert.equal(summary.ownerDecisionsMatched, 1);
+      assert.equal(summary.candidates[0].reviewId, first.id);
+      assert.equal(summary.candidates[0].ownerAction, "ticket");
+    }
+  });
+
+  test("CLI second-opinion reports status, enable/disable, summary, clear, worktree sharing, and rejects bad args", () => {
+    const repo = repository();
+    const agents = new Agents();
+
+    // Default status is disabled and creates no files.
+    let ran = agents.cli(repo, ["second-opinion", "status", "--json"]);
+    assert.equal(ran.code, 0, ran.stderr);
+    let out = JSON.parse(ran.stdout);
+    assert.equal(out.ok, true);
+    assert.equal(out.status.enabled, false);
+    assert.equal(out.status.model, "gpt-6.1-terra");
+    assert.equal(out.status.effort, "medium");
+    assert.equal(out.status.reviewRecords, 0);
+    assert.equal(existsSync(join(repo, ".change-review")), false);
+
+    // Enable via CLI (writes private config.json in main checkout's .change-review).
+    ran = agents.cli(repo, ["second-opinion", "enable", "--json"]);
+    assert.equal(ran.code, 0, ran.stderr);
+    out = JSON.parse(ran.stdout);
+    assert.equal(out.status.enabled, true);
+
+    // Seed review, empty review, and owner decision events.
+    const logPath = secondOpinionLogPath(repo);
+    appendSecondOpinionEvent(logPath, {
+      kind: "review",
+      schemaVersion: SECOND_OPINION_SCHEMA_VERSION,
+      reviewId: "cr-1",
+      tsMs: 1_000,
+      agent: SECOND_OPINION_AGENT_NAME,
+      model: SECOND_OPINION_MODEL,
+      effort: SECOND_OPINION_EFFORT,
+      eligibleCount: 1,
+      batchesAttempted: 1,
+      batchesFailed: 0,
+      elapsedMs: 420,
+      status: "completed",
+      candidates: [
+        {
+          findingId: "F2",
+          status: "answered",
+          holds: "yes",
+          cause: "new_path",
+          intent: "none",
+          rawTier: "ask",
+          proposedAction: "would_ask",
+          elapsedMs: 420,
+        },
+      ],
+    });
+    appendSecondOpinionEvent(logPath, {
+      kind: "review",
+      schemaVersion: SECOND_OPINION_SCHEMA_VERSION,
+      reviewId: "cr-2",
+      tsMs: 2_000,
+      agent: SECOND_OPINION_AGENT_NAME,
+      model: SECOND_OPINION_MODEL,
+      effort: SECOND_OPINION_EFFORT,
+      eligibleCount: 0,
+      batchesAttempted: 0,
+      batchesFailed: 0,
+      elapsedMs: 0,
+      status: "empty",
+      candidates: [],
+    });
+    appendSecondOpinionEvent(logPath, {
+      kind: "owner_decision",
+      schemaVersion: SECOND_OPINION_SCHEMA_VERSION,
+      reviewId: "cr-1",
+      findingId: "F2",
+      action: "ticket",
+      tsMs: 3_000,
+    });
+
+    // Linked worktree shares the same main-checkout config and metrics log.
+    const wt = join(scratch("cr-so-wt-"), "linked");
+    sh(repo, `git worktree add -q -b wt-so '${wt}' main`);
+
+    ran = agents.cli(wt, ["second-opinion", "status", "--json"]);
+    assert.equal(ran.code, 0, ran.stderr);
+    out = JSON.parse(ran.stdout);
+    assert.equal(out.status.enabled, true);
+    assert.equal(out.status.reviewRecords, 2);
+    assert.equal(out.status.ownerDecisionRecords, 1);
+    assert.equal(out.status.logPath, logPath);
+
+    ran = agents.cli(wt, ["second-opinion", "--json"]);
+    assert.equal(ran.code, 0, ran.stderr);
+    out = JSON.parse(ran.stdout);
+    assert.equal(out.summary.reviewsTotal, 2);
+    assert.equal(out.summary.emptyReviews, 1);
+    assert.equal(out.summary.wouldAskTotal, 1);
+    assert.equal(out.summary.ownerDecisionsMatched, 1);
+
+    ran = agents.cli(wt, ["second-opinion"]);
+    assert.equal(ran.code, 0, ran.stderr);
+    assert.ok(ran.stdout.includes("gpt-6.1-terra (effort: medium)"), ran.stdout);
+    assert.ok(ran.stdout.includes("1 empty"), ran.stdout);
+    assert.ok(ran.stdout.includes("1 would ask"), ran.stdout);
+
+    // Clear removes the log and reports cleared=true, then cleared=false on second clear.
+    ran = agents.cli(repo, ["second-opinion", "clear", "--json"]);
+    assert.equal(ran.code, 0, ran.stderr);
+    assert.equal(JSON.parse(ran.stdout).cleared, true);
+    assert.equal(existsSync(logPath), false);
+    assert.equal(JSON.parse(agents.cli(repo, ["second-opinion", "clear", "--json"]).stdout).cleared, false);
+
+    // Disable persists disabled state.
+    ran = agents.cli(repo, ["second-opinion", "disable", "--json"]);
+    assert.equal(ran.code, 0, ran.stderr);
+    assert.equal(JSON.parse(ran.stdout).status.enabled, false);
+
+    // Reject unknown subcommands, extra positionals, and invalid flags.
+    for (const bad of [
+      ["second-opinion", "extra"],
+      ["second-opinion", "status", "extra"],
+      ["second-opinion", "clear", "extra"],
+      ["second-opinion", "--full"],
+    ]) {
+      assert.equal(agents.cli(repo, bad).code, 1, `expected failure for ${bad.join(" ")}`);
+    }
+  });
+
+  test("skips on pairing or focused failure, supports env opt-in, and records real timeout failures", async () => {
+    // 1. Pairing failure -> incomplete first review -> skipped.
+    const repoPair = repository();
+    setSecondOpinionEnabled(repoPair, true);
+    const agentsPair = new Agents();
+    agentsPair.install("claude", review([finding("Number lost", 20, "wrong_result", "normal_use")]), "cannot compare");
+    agentsPair.install("codex", review([finding("Number lost", 20, "wrong_result", "normal_use")]), NO_PAIRS);
+    agentsPair.focused("codex", {
+      filters: [],
+      outputs: [],
+      findings: [focusedItem("Leak", "src/new.rs", 1)],
+    });
+    agentsPair.checks("claude", {
+      findings: [
+        { key: "F1", holds: "yes", cause: "change", intent: "none" },
+        { key: "F2", holds: "yes", cause: "before", intent: "none" },
+      ],
+    });
+    agentsPair.readings("claude", { findings: [{ key: "F1", reading: "one" }] });
+    assert.equal(agentsPair.cli(repoPair, ["review", "--json"]).code, 0);
+    assert.equal(agentsPair.routeCalls("codex").length, 0);
+    assert.equal(existsSync(secondOpinionLogPath(repoPair)), false);
+
+    // 2. Focused pass failure -> incomplete first review -> skipped.
+    const repoFoc = repository();
+    setSecondOpinionEnabled(repoFoc, true);
+    const agentsFoc = new Agents();
+    agentsFoc.install("claude", review([]), NO_PAIRS);
+    agentsFoc.install("codex", review([]), NO_PAIRS);
+    agentsFoc.focused("codex", "not json at all");
+    assert.equal(agentsFoc.cli(repoFoc, ["review", "--json"]).code, 0);
+    assert.equal(agentsFoc.routeCalls("codex").length, 0);
+    assert.equal(existsSync(secondOpinionLogPath(repoFoc)), false);
+
+    // 3. Env var opt-in (`CHANGE_REVIEW_SECOND_OPINION=1`) works end-to-end without writing config.json.
+    const repoEnv = repository();
+    const agentsEnv = new Agents();
+    agentsEnv.install("claude", review([]), NO_PAIRS);
+    agentsEnv.install("codex", review([]), NO_PAIRS);
+    agentsEnv.focused("codex", {
+      filters: [],
+      outputs: [],
+      findings: [focusedItem("Env opt-in leak", "src/new.rs", 1)],
+    });
+    agentsEnv.checks("claude", {
+      findings: [{ key: "F1", holds: "yes", cause: "before", intent: "none" }],
+    });
+    agentsEnv.route("codex", {
+      findings: [{ key: "F1", holds: "yes", cause: "new_path", intent: "none" }],
+    });
+    const envOn = { CHANGE_REVIEW_SECOND_OPINION: "1" };
+    assert.equal(agentsEnv.cli(repoEnv, ["review", "--json"], undefined, envOn).code, 0);
+    assert.equal(existsSync(secondOpinionConfigPath(repoEnv)), false);
+    assert.equal(agentsEnv.routeCalls("codex").length, 1);
+    const statusEnv = JSON.parse(agentsEnv.cli(repoEnv, ["second-opinion", "status", "--json"], undefined, envOn).stdout);
+    assert.equal(statusEnv.status.enabled, true);
+    assert.equal(statusEnv.status.reviewRecords, 1);
+
+    // 4. Real subprocess timeout in runSecondOpinionShadow is isolated as `timeout`.
+    const repoTo = repository();
+    const agentsTo = new Agents();
+    writeFileSync(join(agentsTo.bin, "codex"), "#!/bin/sh\ncat > /dev/null\nsleep 10\n");
+    chmodSync(join(agentsTo.bin, "codex"), 0o755);
+    const scopeSnap = scopeOf(repoTo);
+    const tree = reviewedTree(repoTo);
+    const reportTo = {
+      schemaVersion: 2,
+      id: "cr-real-timeout",
+      worktree: repoTo,
+      repository: repoTo,
+      baseName: scopeSnap.baseName,
+      base: scopeSnap.base,
+      head: scopeSnap.head,
+      createdAtMs: 1,
+      filesChanged: scopeSnap.files.length,
+      additions: scopeSnap.additions(),
+      deletions: scopeSnap.deletions(),
+      reviewers: [],
+      checker: "Claude",
+      reviewedTree: tree,
+      findings: [
+        {
+          id: "F1",
+          tier: "follow_up",
+          severity: "major",
+          title: "Slow leak",
+          file: "src/new.rs",
+          line: 1,
+          failureScenario: "Leak",
+          focused: true,
+          check: { holds: "yes", cause: "before", intent: "none" },
+        },
+      ],
+      notes: [],
+    };
+    const savedPath = process.env.PATH;
+    process.env.PATH = agentsTo.safeEnv().PATH;
+    try {
+      await runSecondOpinionShadow(scopeSnap, reportTo, { timeoutMs: 200 });
+    } finally {
+      process.env.PATH = savedPath;
+    }
+    const [timeoutRec] = readSecondOpinionEvents(secondOpinionLogPath(repoTo));
+    assert.equal(timeoutRec.status, "failed");
+    assert.equal(timeoutRec.failureKind, "timeout");
+    assert.equal(timeoutRec.candidates[0].failureKind, "timeout");
+    assert.equal(timeoutRec.candidates[0].proposedAction, undefined);
   });
 });

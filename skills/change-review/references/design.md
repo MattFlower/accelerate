@@ -415,10 +415,11 @@ Each of these was tried or researched and made results worse.
 
 ## Changing it
 
-- The nine prompts (the reviewer's, the focused pass's, the pairing step's,
-  the check's with its fourth question for a re-review, the reading and harm
-  questions', and for a re-review the reviewer's, the focused pass's and the
-  one that asks how earlier findings stand) are copied from Tempest's
+- The ten prompts (the reviewer's, the focused pass's, the pairing step's,
+  the check's with its fourth question for a re-review and its route comparison
+  question for the opt-in shadow trial, the reading and harm questions', and
+  for a re-review the reviewer's, the focused pass's and the one that asks how
+  earlier findings stand) are copied from Tempest's
   `prompt.rs` character for character, and their first sentences are how the
   tests' stand-in agents tell them apart. Do not reword them. A change to a prompt, the severity table, the
   limits or the tiers is a change to a measured result: measure it before and
@@ -429,6 +430,66 @@ Each of these was tried or researched and made results worse.
   change (`--full`), since most tests review one scratch repository several
   times; `reviewAgain` asks as a user does, and is what the re-review tests
   use.
+
+## Second-opinion shadow trial (opt-in)
+
+An opt-in shadow trial measures whether an independent route check should
+revisit confirmed focused Follow-ups in newly added tracked files. It is **off
+by default** and never changes visible reports, ordering, saved follow-up
+decisions, or instructions to fixing agents.
+
+- **How to opt in:** run `change-review.mjs second-opinion enable` (which sets
+  `"changeReviewSecondOpinion": true` in `<main checkout>/.change-review/config.json`,
+  mode `0600`), edit that file directly, or set `CHANGE_REVIEW_SECOND_OPINION=1`
+  in the environment. Run `change-review.mjs second-opinion disable` to opt out.
+- **When it runs:** only after normal settlement (`settle`) and saving on
+  **complete first reviews** (no earlier saved review for the same worktree and
+  base, and both reviewers, focused pass when run, pairing, all main check
+  findings, and all reading findings finished cleanly). Re-reviews, `--full` /
+  fallback re-runs of an already-reviewed change on the same base, incomplete
+  reviews, carried findings, and architecture checks are skipped.
+- **Eligibility:** focused Follow-ups (`tier === "follow_up"`, `focused === true`)
+  in newly added tracked files of the reviewed diff (`git diff -M`, so renames,
+  copies, modifications, deletions, and untracked files outside the diff are
+  excluded) whose first check answered `holds=yes`, `cause=before`, and
+  `intent!=stated`. Prior owner decisions have already been moved to `withheld`
+  (`already_decided`) by `settle` and are excluded. Complete first reviews with
+  a fresh snapshot and zero eligible findings skip the model call and are
+  counted as `empty` reviews; stale snapshots are recorded as `stale_snapshot`
+  even when zero findings qualify.
+- **Independent check:** runs
+  `codex exec --sandbox read-only --skip-git-repo-check --ephemeral` with
+  `gpt-6.1-terra` at `medium` effort, using the standard read-only checker
+  context, request, and candidate claims plus the route comparison question
+  (`routeCheckPrompt`), without the first checker's verdict. Uses normal
+  checker batch limits (`CHECK_BATCH` / `MAX_CHECKED`) and timeout
+  (`CHECK_TIMEOUT_MS`). Never falls back to another agent or model automatically.
+- **Recording and isolation:** a confirmed new route (`new_path`) or faulty
+  edit (`change`) that would place in **Ask first** or **Fix** is recorded only
+  as `would_ask`; other valid answers are recorded as `keep_follow_up`, leaving
+  the Follow-up untouched. Missing answers, malformed answers (strict parser),
+  stale snapshots (worktree `HEAD` or tracked tree changed before the call or
+  differed when the call finished), timeouts, unavailable models, and runner
+  errors are isolated under `failureKind` separately from negative decisions.
+- **Local metrics and privacy:** appended to
+  `<main checkout>/.change-review/change-review-second-opinion.jsonl` (mode
+  `0600`, symlink-refusing, rotated at 10 MiB to `.1`). Stores only review and
+  finding IDs, model/effort, route classification (`holds`, `cause`, `intent`,
+  `rawTier`), proposed action, elapsed time, isolated failure kinds,
+  empty-review records, and subsequent owner decisions (`session`, `ticket`,
+  `here`, `discard`, `undo`) recorded via `follow-up` while the trial remains
+  enabled (walking `carried` back to the originating review and reconciling
+  mid-shadow decisions). Never writes source code, file paths, prompts,
+  requests, ticket references, or raw responses.
+- **How to inspect results:**
+  - `change-review.mjs second-opinion [--json]` — summarizes recorded complete
+    first reviews (including empty reviews), eligible follow-ups, `would_ask` vs
+    `keep_follow_up`, route classifications, isolated failures, elapsed-time
+    median/max, and matched subsequent owner decisions.
+  - `change-review.mjs second-opinion status [--json]` — reports opt-in state,
+    pinned model/effort, log path, and record counts.
+  - `change-review.mjs second-opinion clear [--json]` — deletes the local
+    shadow trial log.
 
 ## Different from Tempest
 
@@ -460,3 +521,10 @@ Each of these was tried or researched and made results worse.
   create`) unless the user names another tracker, where Tempest uses Linear
   when the repository has a team key in its settings; a new session is a git
   worktree the agent makes, not a Tempest worktree.
+- Second-opinion shadow trial: opt-in config (`config.json` with
+  `changeReviewSecondOpinion: true`, toggled via `second-opinion enable|disable`
+  or overridden with `CHANGE_REVIEW_SECOND_OPINION=1`) and metrics
+  (`change-review-second-opinion.jsonl`) live in the main checkout's
+  `.change-review/` rather than Tempest's application data directory and
+  Settings UI, and the inspection CLI is `change-review.mjs second-opinion
+  [status|enable|disable|clear] [--json]`.
