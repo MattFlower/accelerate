@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -62,6 +62,7 @@ export function parseTranscript(stdout, runtime) {
     if (Number.isFinite(costUsd)) usage.costUsd = (usage.costUsd ?? 0) + costUsd;
     models.set(model, usage);
   }
+  let cliVersionReported = null;
   let final, modelReported = null, error = null, cost = null;
   const tokens = emptyTokens();
   function addTokens(field, value) {
@@ -72,6 +73,8 @@ export function parseTranscript(stdout, runtime) {
     let e; try { e = JSON.parse(line); } catch { error = 'Unparseable transcript JSONL'; continue; }
     if (!e || typeof e !== 'object') { error = 'Invalid transcript event'; continue; }
     if (runtime === 'codex') {
+      const version = e.cli_version ?? e.codex_version ?? e.version ?? e.item?.cli_version ?? e.item?.version;
+      if (typeof version === 'string') cliVersionReported ??= version;
       if (e.type === 'turn.completed') {
         addTokens('input', e.usage?.input_tokens);
         addTokens('cachedInput', e.usage?.cached_input_tokens);
@@ -92,6 +95,8 @@ export function parseTranscript(stdout, runtime) {
         if (e.type === 'item.completed' && i.type === 'agent_message') final = i.text;
       }
     } else {
+      if (e.type === 'system' && e.subtype === 'init' && typeof e.claude_code_version === 'string')
+        cliVersionReported ??= e.claude_code_version;
       if (e.type === 'system' && e.subtype === 'init' && typeof e.model === 'string') {
         modelReported = e.model;
         observe(e.model, 0);
@@ -127,7 +132,7 @@ export function parseTranscript(stdout, runtime) {
   }
   const modelsObserved = Object.fromEntries(models);
   const extraModels = Object.keys(modelsObserved).some(model => model !== modelReported);
-  return { toolCalls, modelReported, modelsObserved, extraModels, final, error, cost, tokens, stopReasons: [...stopReasons].sort(), maxTurns };
+  return { toolCalls, cliVersionReported, modelReported, modelsObserved, extraModels, final, error, cost, tokens, stopReasons: [...stopReasons].sort(), maxTurns };
 }
 export async function runReviewer(opts) {
   const { caseId, caseRepo, expectedShas: { base, head }, runtime, model, effort, sample, promptFile, outDir,
@@ -151,10 +156,23 @@ export async function runReviewer(opts) {
     cost: null, tokens: emptyTokens(), durationMs: 0, exitCode: null, status: 'error', findings: null, error: null,
     stopReasons: [], failureClass: null, refusalSuspected: false, okWithStopFlag: false };
   mkdirSync(outDir, { recursive: true });
-  const prefix = join(outDir, `${caseId}.${runtime}.s${sample}`), start = performance.now();
+  const prefix = join(outDir, `${caseId}.${runtime}.s${sample}`);
   const stdoutChunks = [], stderrChunks = [];
   let timedOut = false, launchError;
   takeCall(opts.budget ?? callBudget());
+  record.cliVersion = record.cliVersionReported = null;
+  try {
+    const probe = spawnSync(bin, ['--version'], {
+      cwd: caseRepo, env, timeout: 30_000, killSignal: 'SIGKILL', encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    if (probe.error) throw probe.error;
+    if (probe.status !== 0) throw new Error(`--version exited with ${probe.signal ?? probe.status}`);
+    if (!probe.stdout.trim()) throw new Error('Empty --version output');
+    record.cliVersion = redact(probe.stdout.trim(), secrets);
+  } catch (error) {
+    record.cliVersionError = redact(error.message, secrets).slice(0, 160);
+  }
+  const start = performance.now();
   await new Promise(done => {
     record.startedAt = new Date().toISOString();
     const child = spawn(bin, argv, { cwd: caseRepo, env, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
@@ -175,6 +193,7 @@ export async function runReviewer(opts) {
   try {
     const parsed = parseTranscript(stdout.toString('utf8'), runtime);
     record.cost = parsed.cost; record.toolCalls = parsed.toolCalls; record.modelReported = parsed.modelReported;
+    record.cliVersionReported = parsed.cliVersionReported;
     record.tokens = parsed.tokens;
     record.modelsObserved = parsed.modelsObserved; record.extraModels = parsed.extraModels;
     record.stopReasons = parsed.stopReasons;

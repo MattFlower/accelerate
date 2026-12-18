@@ -91,6 +91,10 @@ const findings = [
 const launchLog = join(root, 'launches.jsonl');
 const settings = join(root, 'settings.json');
 const fake = `#!${process.execPath}
+if (process.argv.length === 3 && process.argv[2] === '--version') {
+  console.log('fake-reviewer 0.0.0');
+  process.exit(0);
+}
 const fs = require('node:fs');
 const { basename } = require('node:path');
 const runtime = basename(process.argv[1]);
@@ -218,6 +222,7 @@ test('four cases at k=2 retain every successful and failed sample', () => {
   const rows = trials();
   assert.equal(rows.length, 8);
   assert.equal(launches('mixed').length, 8);
+  assert.ok(rows.every(row => row.cliVersion === 'fake-reviewer 0.0.0'));
   for (const [index, kase] of cases.entries()) {
     const pair = rows.filter(row => row.caseId === kase.id);
     assert.deepEqual(pair.map(row => row.sample), [1, 2]);

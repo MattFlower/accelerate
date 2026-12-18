@@ -30,6 +30,12 @@ function fake(opts, runtime, mode) {
   writeFileSync(bin, `#!${process.execPath}
 import { writeFileSync } from 'node:fs';
 const chunks=[]; for await (const b of process.stdin) chunks.push(b);
+if (process.argv[2] === '--version') {
+  if (chunks.length || process.argv.length !== 3) process.exit(9);
+  if (${JSON.stringify(mode)} === 'bad-version') process.exit(8);
+  console.log('  fake-cli 1.2  ');
+  process.exit(0);
+}
 writeFileSync(${JSON.stringify(marker)}, JSON.stringify({env: process.env, prompt:Buffer.concat(chunks).toString('base64'), argv:process.argv.slice(2)}));
 const emit = e => console.log(JSON.stringify(e));
 const runtime=${JSON.stringify(runtime)}, mode=${JSON.stringify(mode)};
@@ -45,7 +51,7 @@ emit({type:'item.completed',item:{id:'m1',type:'mcp_tool_call',server:'test',too
 if(mode!=='missing') emit({type:'item.completed',item:{id:'a',type:'agent_message',text:mode==='garbage'?'garbage':JSON.stringify(output)}});
 emit({type:'turn.completed',usage:{input_tokens:100,cached_input_tokens:0,output_tokens:20}});
 } else {
-emit({type:'system',subtype:'init',model:'reported-model'});
+emit({type:'system',subtype:'init',model:'reported-model',claude_code_version:'1.2'});
 emit({type:'assistant',message:{content:[{type:'tool_use',id:'r1',name:'Read',input:{}},{type:'tool_use',id:'g1',name:'Grep',input:{}},{type:'tool_use',id:'r2',name:'Read',input:{}}]}});
 if(mode!=='missing') emit({type:'result',subtype:'success',is_error:false,...(mode==='garbage'?{result:'garbage'}:{structured_output:output})});
 }
@@ -72,6 +78,9 @@ for (const runtime of ['codex', 'claude']) {
     t.after(() => { if (old === undefined) delete process.env.FOO_SECRET; else process.env.FOO_SECRET = old; });
     const result = await runReviewer({ ...f, runtime, bin });
     assert.equal(result.status, 'ok', result.error); assert.deepEqual(result.findings, []);
+    assert.equal(result.cliVersion, 'fake-cli 1.2');
+    assert.equal(result.cliVersionReported, runtime === 'claude' ? '1.2' : null);
+    assert.equal(f.budget.used, 1);
     const received = JSON.parse(readFileSync(marker));
     for (const key of ['HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR']) assert.ok(received.env[key].startsWith(f.root + '/qr-env-'));
     assert.equal(received.env.FOO_SECRET, undefined);
@@ -252,11 +261,16 @@ test('auth shares only real Codex home; tokens are redacted from all reviewer ar
   const claude = join(f.root, 'fake-claude');
   writeFileSync(claude, `#!${process.execPath}
 for await (const b of process.stdin) {}
+if (process.argv[2] === '--version') {
+  console.log('fake ' + process.env.CLAUDE_CODE_OAUTH_TOKEN);
+  process.exit(0);
+}
 console.error(process.env.CLAUDE_CODE_OAUTH_TOKEN);
 console.log(JSON.stringify({type:'result',total_cost_usd:0.25,structured_output:{findings:[]},echo:process.env.CLAUDE_CODE_OAUTH_TOKEN}));
 `, { mode: 0o755 });
   const r = await runReviewer({ ...f, runtime: 'claude', bin: claude, passAuth: true });
   assert.equal(r.cost, .25);
+  assert.equal(r.cliVersion, 'fake [redacted]');
   function walk(dir) { for (const e of readdirSync(dir, { withFileTypes: true })) {
     const path = join(dir, e.name);
     assert.ok(!['auth.json', '.credentials.json'].includes(e.name));
@@ -400,3 +414,19 @@ process.exitCode = ${exitCode};
     if (error) assert.equal(result.error, error);
   });
 }
+
+test('failed version probe leaves review intact', async t => {
+  const f = fixture(t), { bin } = fake(f, 'codex', 'bad-version');
+  const record = await runReviewer({ ...f, runtime: 'codex', bin });
+  assert.equal(record.status, 'ok');
+  assert.equal(record.cliVersion, null);
+  assert.match(record.cliVersionError, /--version.*8/);
+  assert.equal(f.budget.used, 1);
+});
+
+test('Codex transcript versions come from event metadata only', () => {
+  const event = { type: 'thread.started', thread_id: 't', cli_version: 'fixture' };
+  assert.equal(parseTranscript(JSON.stringify(event), 'codex').cliVersionReported, 'fixture');
+  const command = { type: 'item.completed', item: { type: 'command_execution', aggregated_output: 'codex-cli 1.2' } };
+  assert.equal(parseTranscript(JSON.stringify(command), 'codex').cliVersionReported, null);
+});

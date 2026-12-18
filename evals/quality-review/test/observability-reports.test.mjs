@@ -77,5 +77,20 @@ test('models report groups sorted observed model names by requested model', t =>
       { modelRequested: 'A', modelsObserved: [], trials: 1 },
     ],
     extraModels: 3,
+    arms: ['A', 'B'].map((model, i) => ({
+      key: [null, model, null, null, 'off'], cliVersions: [{ cliVersion: null, count: i ? 1 : 3 }], mixedCliVersions: false,
+    })),
   });
+});
+
+test('mixed CLI versions span observed groups but exclude null and other arms', t => {
+  const trials = ['a', 'a', null, 'b'].map(cliVersion => ({
+    runtime: 'codex', cliVersion, modelsObserved: cliVersion === 'b' ? { other: {} } : {},
+  }));
+  const { arms } = report(t, 'models-report.mjs', [...trials, { runtime: 'claude', cliVersion: 'c' }, { runtime: 'claude' }]);
+  assert.deepEqual(arms[0].cliVersions, [
+    { cliVersion: 'a', count: 2 }, { cliVersion: null, count: 1 }, { cliVersion: 'b', count: 1 },
+  ]);
+  assert.equal(arms[0].mixedCliVersions, true);
+  assert.equal(arms[1].mixedCliVersions, false);
 });

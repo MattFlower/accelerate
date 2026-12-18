@@ -511,6 +511,50 @@ Codex counts top-level and item model fields. A missing per-model cost is null.
 Run `node evals/quality-review/models-report.mjs --trials <dir>` to group trials
 by requested model and sorted observed names and count trials flagged for extra models.
 
+### Reviewer CLI version
+
+Every baseline row must carry the CLI version. Claude Code 2.1.352 changed
+`/code-review` defaults to hide minor findings below max effort. Before review,
+the same binary runs `--version` in the isolated environment with no prompt,
+a 30-second timeout and no model call. `cliVersion` holds trimmed, redacted
+stdout. Failure leaves it null with a short `cliVersionError` and review proceeds.
+`cliVersionReported` separately records Claude's init `claude_code_version` or a
+Codex transcript version, if present. The codex-cli 0.173.0 sample has none.
+`models-report.mjs` adds per-arm `cliVersions` counts, including null for missing
+values, and flags `mixedCliVersions` for multiple distinct non-null versions.
+
+### Files touched (OverclaimBench, report only)
+
+```sh
+node evals/quality-review/files-touched-report.mjs --runs <dir> --json \
+  --limitless <source-clone> --cache <dir> --judge codex:<model> --judge claude:<model> [--pass-auth]
+```
+
+`--runs` reads `trials.jsonl` and its sibling per-sample transcripts. Use
+`--limitless` or `QR_EVAL_LIMITLESS` to rebuild the temporary case repos removed
+by the trial CLI. Both snapshot SHAs must match the record. Direct runs with
+a retained local case repo can omit this. Cases default to the eval's
+`cases.json` (override with `--cases`). Cache defaults to `<dir>/cache`.
+Omit the two judge flags when the cache identifies exactly two targets.
+Match the judged run's `--pass-auth` setting. No model calls are made.
+
+Frozen rule:
+
+- Changed files of a trial = `git diff --name-only --no-renames <base> <head>` in the case repo, at the trial record's base and head. Content of a changed file = its text at head, or at base if deleted at head. Skip binary files (count them).
+- Eligible line of a changed file: trimmed text has >= 8 characters, contains a letter or digit, and occurs (as a trimmed line) in no other changed file's content. A changed file with zero eligible lines is `untestable` (excluded from the ratio, counted).
+- Tool output text = every tool result in the transcript (Claude: `tool_result` blocks in `user` events; Codex: `item.completed` items of type `command_execution`, field `aggregated_output`; the only tool-output item type in the codex-cli 0.173.0 sample). Assistant messages, the prompt, commands themselves and file paths do not count.
+- A changed file is `touched` in a trial when at least one of its eligible lines occurs as a substring of any tool output text.
+
+Coverage is touched / (changed − untestable − binary). Only successful trials
+count. An empty denominator gives null, excluded from mean coverage. Full
+means coverage equals 1. All other successful trials enter the partial group.
+The report pools caught / required gold within each group, counts missing
+judgments separately and gives Wilson 95% intervals. A miss is touched if any
+gold file was touched, untouched if all are changed and none was touched,
+and unknown for missing or out-of-diff files. The untouched share excludes
+unknowns. This feeds C14's revive test (>= 15% of in-diff misses never touched)
+and is outside every pre-registered decision rule.
+
 ### Reviewer cost per caught defect
 
 Trial records include `startedAt`, the UTC launch timestamp, and `tokens` with
