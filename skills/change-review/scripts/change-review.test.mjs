@@ -26,7 +26,11 @@ import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  CHECK_BATCH,
+  CITATION_PROVENANCES,
+  MAX_FOLLOW_UPS_CHECKED,
   MAX_UNCONFIRMED,
+  MAX_WEIGHED,
   SECOND_OPINION_AGENT_NAME,
   SECOND_OPINION_EFFORT,
   SECOND_OPINION_MODEL,
@@ -41,15 +45,23 @@ import {
   classifySecondOpinionVerdict,
   clearSecondOpinionLog,
   collectScope,
+  compareStageRuns,
+  containsFindingIdToken,
   decide,
+  effectiveBatchFindingIds,
   extractJsonObject,
   findOnPath,
   focusedFixPrompt,
   followUp,
+  harmPlan,
+  harmPrompt,
+  harmPrompts,
+  isRequestSource,
   loadDecisions,
   mayBeFollowUp,
   latestReport,
   loadReport,
+  mapHarmRuns,
   pairByText,
   pairingPrompt,
   parseChecks,
@@ -60,6 +72,7 @@ import {
   parseUnifiedDiff,
   placed,
   readSecondOpinionEvents,
+  readingPrompt,
   reconcileSecondOpinionOwnerDecisionsLocked,
   recordSecondOpinionOwnerDecision,
   rereviewPrompt,
@@ -75,8 +88,10 @@ import {
   secondOpinionLogPath,
   secondOpinionRotatedPath,
   secondOpinionStatus,
+  seriousIfLeft,
   setSecondOpinionEnabled,
   sortedMedian,
+  standaloneHarmWhy,
   standingPrompt,
   summarizeSecondOpinion,
   relativePath,
@@ -87,7 +102,11 @@ import {
   saveReport,
   settle,
   severity,
+  toWeigh,
+  validateHarmSaved,
+  validateStagePlaced,
   withheldCounts,
+  writtenAt,
 } from "./change-review.mjs";
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "change-review.mjs");
@@ -260,7 +279,19 @@ case "$prompt" in
     cat '${root}/${name}.check'
   fi ;;
 'You are checking whether an edit'*) printf '%s' "$prompt" >> '${root}/${name}.standing-prompt'; printf '%s\\n' "$*" > '${root}/${name}.standing-args'; cat '${root}/${name}.standing' ;;
-'You are helping order'*) printf '%s\\n' "$*" > '${root}/${name}.harm-args'; cat '${root}/${name}.harm' ;;
+'You are helping order'*)
+  printf '%s' "$prompt" > '${root}/${name}.harm-prompt'
+  printf '%s' "$prompt" > "${root}/${name}.harm-prompt.$$"
+  printf '%s\\n' "$*" > '${root}/${name}.harm-args'
+  if [ -f '${root}/${name}.harm-fail-when' ] && printf '%s' "$prompt" | grep -qF -- "$(cat '${root}/${name}.harm-fail-when')"; then
+    echo "simulated harm batch failure" >&2
+    exit 1
+  fi
+  if [ -f '${root}/${name}.harm-when' ] && printf '%s' "$prompt" | grep -qF -- "$(cat '${root}/${name}.harm-when')"; then
+    cat '${root}/${name}.harm-other'
+  else
+    cat '${root}/${name}.harm'
+  fi ;;
 'You are helping decide which review findings'*)
   printf '%s' "$prompt" > '${root}/${name}.reading-prompt'
   printf '%s\\n' "$*" > '${root}/${name}.reading-args'
@@ -368,6 +399,26 @@ exit ${code}
 
   harms(name, reply) {
     writeFileSync(join(this.dir, `${name}.harm`), JSON.stringify(reply));
+  }
+
+  harmsWhen(name, text, reply) {
+    writeFileSync(join(this.dir, `${name}.harm-when`), text);
+    writeFileSync(join(this.dir, `${name}.harm-other`), JSON.stringify(reply));
+  }
+
+  harmsFailWhen(name, text) {
+    if (text === null) {
+      rmSync(join(this.dir, `${name}.harm-fail-when`), { force: true });
+      return;
+    }
+    writeFileSync(join(this.dir, `${name}.harm-fail-when`), text);
+  }
+
+  harmPrompts(name) {
+    return readdirSync(this.dir)
+      .filter((file) => file.startsWith(`${name}.harm-prompt.`))
+      .sort()
+      .map((file) => this.read(file));
   }
 
   readings(name, reply) {
@@ -3615,5 +3666,1316 @@ if (prompt.startsWith("Two reviewers reviewed")) {
     assert.equal(timeoutRec.failureKind, "timeout");
     assert.equal(timeoutRec.candidates[0].failureKind, "timeout");
     assert.equal(timeoutRec.candidates[0].proposedAction, undefined);
+  });
+});
+
+// --- Explanation integrity, citation provenance, and harmStage replay ---
+
+describe("explanation integrity and citation provenance", () => {
+  function sampleFinding(id, extra = {}) {
+    return {
+      id,
+      tier: "ask",
+      severity: "major",
+      title: `Finding ${id}`,
+      file: "src/lib.rs",
+      line: 20,
+      failureScenario: "Reachable input hits branch.",
+      consequence: "wrong_result",
+      trigger: "normal_use",
+      origin: "introduced",
+      evidence: "line twenty",
+      rule: "",
+      security: false,
+      reviewers: ["Claude"],
+      corroborated: false,
+      grounded: true,
+      why: "Ask owner.",
+      ...extra,
+    };
+  }
+
+  function sampleCheck(extra = {}) {
+    return {
+      holds: "yes",
+      cause: "change",
+      intent: "stated",
+      quote: "Keep legacy format.",
+      source: "src/lib.rs:2",
+      quoteFound: true,
+      why: "Comment matches.",
+      reading: "one",
+      passage: "",
+      passageSource: "",
+      passageFound: false,
+      otherReading: "",
+      sinceReview: "unasked",
+      reviewedQuote: "",
+      reviewedSource: "",
+      reviewedFound: false,
+      harm: "limited",
+      harmWhy: "",
+      ...extra,
+    };
+  }
+
+  test("harmPrompt uses standalone wording and realistic trigger without altering other prompts", () => {
+    const repo = repository();
+    const sc = scopeOf(repo);
+    const f = sampleFinding("F1");
+
+    const harm = harmPrompt(sc, [[f, "Traced it."]]);
+    assert.ok(harm.startsWith("You are helping order"), harm);
+    assert.ok(
+      harm.includes(
+        "Write each explanation so it stands on its own. Describe the concrete harm and how it occurs, even if another item overlaps. Never cite or compare another finding or mention finding IDs in the explanation. Use each supplied key only in the key field.",
+      ),
+      harm,
+    );
+    assert.ok(harm.includes("realistic, reachable trigger"), harm);
+    assert.ok(harm.includes("1. `harm`: what the worst realistic outcome is."), harm);
+    assert.ok(harm.includes("2. `reach`:"), harm);
+
+    // Unrelated prompts stay untouched.
+    const others = [
+      reviewPrompt(sc, "Spell out numbers."),
+      checkPrompt(sc, null, "Spell out numbers.", [f]),
+      readingPrompt(sc, "Spell out numbers.", [f]),
+      routeCheckPrompt(sc, "Spell out numbers.", [f]),
+    ];
+    for (const other of others) {
+      assert.ok(!other.includes("Never cite or compare another finding"), other);
+    }
+  });
+
+  test("peer-ID safeguard strips finding IDs and Markdown emphasis while preserving normal and identifier text", () => {
+    for (const leaky of [
+      "Same leak as F10.",
+      "See f2 for the root cause.",
+      "Duplicates (F1) and (F3).",
+      "Overlaps with `F12` in this batch.",
+      "F4/F5 both expose credentials.",
+      "Same as #F01.",
+      "Same data loss as _F2_.",
+      "Matches __f10__ in this report.",
+      "Pressing F2 renames files without confirmation.",
+    ]) {
+      assert.equal(containsFindingIdToken(leaky), true, `expected ID match in ${JSON.stringify(leaky)}`);
+      assert.equal(standaloneHarmWhy(leaky), "", `expected omission for ${JSON.stringify(leaky)}`);
+    }
+
+    for (const safe of [
+      "Unredacted API tokens are written to stderr when a request times out.",
+      "Reads F10_KEY and _F10_KEY from the process environment without redaction.",
+      "Sentinel byte 0xF2 truncates persisted records on reload.",
+      "Helper foo_f1(), foo_f1_(), and utf8_f2_mode bypass the boundary check.",
+      "Flag F-12 disables certificate verification on startup.",
+      "Identifier F1a is dropped before persisting state.",
+    ]) {
+      assert.equal(containsFindingIdToken(safe), false, `unexpected ID match in ${JSON.stringify(safe)}`);
+      assert.equal(standaloneHarmWhy(safe), safe);
+    }
+  });
+
+  test("swapping order omits peer-ID harmWhy while preserving ranking, tier, and clean outputs", () => {
+    const repo = repository();
+    const agents = new Agents();
+    const rev = {
+      summary: "Reviewed diff.",
+      findings: [
+        { ...finding("Alpha error", 3, "wrong_result", "normal_use"), evidence: "line three" },
+        { ...finding("Beta leak", 20, "wrong_result", "normal_use"), evidence: "line twenty" },
+      ],
+    };
+    const pairs = { pairs: [{ a: "A1", b: "B1" }, { a: "A2", b: "B2" }] };
+    agents.install("claude", rev, pairs);
+    agents.install("codex", rev, NO_PAIRS);
+    agents.checks("claude", {
+      findings: [
+        { key: "F1", holds: "yes", cause: "new_path", intent: "none", why: "Alpha traced." },
+        { key: "F2", holds: "yes", cause: "new_path", intent: "none", why: "Beta traced." },
+      ],
+    });
+    // Beta (initially F2) is rated serious and cites F1; sorting moves Beta to F1 and Alpha to F2.
+    agents.harms("claude", {
+      findings: [
+        { key: "F1", harm: "limited", reach: "ordinary", because: "Only changes a message." },
+        { key: "F2", harm: "serious", reach: "ordinary", because: "Same credential leak as F1." },
+      ],
+    });
+
+    const report = agents.review(repo);
+    assert.ok(agents.read("claude.harm-prompt").includes("Never cite or compare another finding"));
+
+    assert.equal(report.findings.length, 2);
+    assert.deepEqual([report.findings[0].id, report.findings[0].title], ["F1", "Beta leak"]);
+    assert.deepEqual([report.findings[1].id, report.findings[1].title], ["F2", "Alpha error"]);
+
+    const beta = report.findings[0];
+    assert.deepEqual([beta.tier, beta.severity, beta.evidence], ["ask", "major", "line twenty"]);
+    assert.equal(beta.check.harm, "serious");
+    assert.equal(beta.check.harmWhy, "");
+    assert.equal(beta.check.why, "Beta traced.");
+
+    const alpha = report.findings[1];
+    assert.equal(alpha.check.harm, "limited");
+    assert.equal(alpha.check.harmWhy, "Only changes a message.");
+
+    assert.equal(seriousIfLeft(beta.check), "Serious if left");
+    const md = reportMarkdown(report);
+    assert.ok(md.includes("Serious if left\n"), md);
+    assert.ok(!md.includes("Serious if left:"), md);
+    assert.ok(!md.includes("Same credential leak"), md);
+
+    const text = reportText(report);
+    assert.ok(text.includes("     Serious if left\n"), text);
+    assert.ok(!text.includes("Serious if left:"), text);
+  });
+
+  test("carried findings in re-review strip legacy peer IDs on Ask and Follow-up while keeping standalone text", () => {
+    const repo = repository();
+    const agents = new Agents();
+    const rev1 = {
+      summary: "Round 1.",
+      findings: [
+        { ...finding("Legacy Ask with ref", 20, "wrong_result", "normal_use"), evidence: "line twenty" },
+        { ...finding("Standalone Ask", 3, "wrong_result", "normal_use"), evidence: "line three" },
+        {
+          title: "Legacy Follow-up with ref",
+          file: "src/lib.rs",
+          line: 35,
+          caused_by_file: "src/lib.rs",
+          caused_by_line: 35,
+          failure_scenario: "Pre-existing leak.",
+          consequence: "secret_leak",
+          trigger: "normal_use",
+          origin: "pre_existing",
+          evidence: "line 35",
+          rule: "",
+          security: true,
+        },
+      ],
+    };
+    const pairs = {
+      pairs: [
+        { a: "A1", b: "B1" },
+        { a: "A2", b: "B2" },
+        { a: "A3", b: "B3" },
+      ],
+    };
+    agents.install("claude", rev1, pairs);
+    agents.install("codex", rev1, NO_PAIRS);
+    agents.checks("claude", {
+      findings: [
+        { key: "F1", holds: "yes", cause: "new_path", intent: "none", why: "First ask." },
+        { key: "F2", holds: "yes", cause: "new_path", intent: "none", why: "Second ask." },
+        { key: "F3", holds: "yes", cause: "before", intent: "none", why: "Older secret leak." },
+      ],
+    });
+    agents.harms("claude", {
+      findings: [
+        { key: "F1", harm: "serious", because: "Standalone explanation: clears user files." },
+        { key: "F2", harm: "serious", because: "Token leak via helper_f1_path." },
+        { key: "F3", harm: "serious", because: "Old token leaks to logs." },
+      ],
+    });
+
+    const round1 = agents.review(repo);
+    assert.equal(round1.findings.length, 3);
+    // Simulate a legacy saved JSON on disk with stale peer IDs in harmWhy.
+    for (const f of round1.findings) {
+      if (f.title === "Legacy Ask with ref") f.check.harmWhy = "Same exposure as F10.";
+      else if (f.title === "Legacy Follow-up with ref") f.check.harmWhy = "Duplicates f2 on disk.";
+    }
+    const dir = join(repo, ".change-review");
+    saveReport(dir, round1);
+
+    // Edit src/new.rs (leaving src/lib.rs untouched so earlier findings carry unchanged) and add a new Fix finding.
+    writeFileSync(join(repo, "src/new.rs"), "fn new() { let x = 1; }\n");
+    const rev2 = {
+      summary: "Round 2.",
+      findings: [
+        {
+          title: "New fix defect",
+          file: "src/new.rs",
+          line: 1,
+          caused_by_file: "src/new.rs",
+          caused_by_line: 1,
+          failure_scenario: "Breaks new().",
+          consequence: "wrong_result",
+          trigger: "normal_use",
+          origin: "introduced",
+          evidence: "let x = 1;",
+          rule: "",
+          security: false,
+        },
+      ],
+    };
+    agents.install("claude", rev2, { pairs: [{ a: "A1", b: "B1" }] });
+    agents.install("codex", rev2, NO_PAIRS);
+    agents.checks("claude", {
+      findings: [
+        { key: "F1", holds: "yes", cause: "change", intent: "none", since_review: "edit", why: "Edit broke it." },
+      ],
+    });
+
+    const round2 = agents.reviewAgain(repo);
+    assert.equal(round2.round.number, 2);
+    assert.deepEqual([round2.findings[0].id, round2.findings[0].tier], ["F1", "fix"]);
+
+    const legacyAsk = round2.findings.find((f) => f.title === "Legacy Ask with ref");
+    assert.equal(legacyAsk.tier, "ask");
+    assert.ok(legacyAsk.carried);
+    assert.equal(legacyAsk.check.harm, "serious");
+    assert.equal(legacyAsk.check.harmWhy, "");
+
+    const standaloneAsk = round2.findings.find((f) => f.title === "Standalone Ask");
+    assert.equal(standaloneAsk.tier, "ask");
+    assert.ok(standaloneAsk.carried);
+    assert.equal(standaloneAsk.check.harm, "serious");
+    assert.ok(standaloneAsk.check.harmWhy.length > 0);
+
+    const legacyFu = round2.findings.find((f) => f.title === "Legacy Follow-up with ref");
+    assert.equal(legacyFu.tier, "follow_up");
+    assert.ok(legacyFu.carried);
+    assert.equal(legacyFu.check.harm, "serious");
+    assert.equal(legacyFu.check.harmWhy, "");
+
+    const md = reportMarkdown(round2);
+    assert.ok(!md.includes("Same exposure as F10"), md);
+    assert.ok(!md.includes("Duplicates f2"), md);
+    assert.ok(md.includes("Serious if left\n"), md);
+  });
+
+  test("opening a saved report filters stale peer IDs across loadReport, latestReport, CLI show, text, Markdown, and JSON without modifying disk", () => {
+    const repo = repository();
+    const dir = join(repo, ".change-review");
+    mkdirSync(dir, { recursive: true });
+    const legacy = {
+      schemaVersion: 2,
+      id: "cr-saved-stale",
+      worktree: repo,
+      repository: repo,
+      baseName: "main",
+      base: "0123456789abcdef0123456789abcdef01234567",
+      head: "fedcba9876543210fedcba9876543210fedcba98",
+      createdAtMs: 1700000000000,
+      filesChanged: 1,
+      additions: 2,
+      deletions: 1,
+      reviewers: [{ agent: "Claude", summary: "Checked.", reported: 2 }],
+      findings: [
+        sampleFinding("F1", {
+          title: "Stale peer reference",
+          check: sampleCheck({ harm: "serious", harmWhy: "Same exposure as F10." }),
+        }),
+        sampleFinding("F2", {
+          title: "Standalone saved reason",
+          check: sampleCheck({ harm: "serious", harmWhy: "Persisted writes can be lost on power loss." }),
+        }),
+      ],
+      notes: [],
+    };
+
+    // Unsanitized in-memory rendering filters stale peer IDs cleanly.
+    assert.equal(seriousIfLeft(legacy.findings[0].check), "Serious if left");
+    const rawMd = reportMarkdown(legacy);
+    assert.ok(!rawMd.includes("Same exposure as F10"), rawMd);
+    assert.ok(rawMd.includes("Serious if left\n"), rawMd);
+    assert.ok(rawMd.includes("Serious if left: Persisted writes can be lost on power loss."), rawMd);
+    const rawText = reportText(legacy);
+    assert.ok(!rawText.includes("Same exposure as F10"), rawText);
+    assert.ok(rawText.includes("     Serious if left\n"), rawText);
+    const rawJson = reportJson(legacy, false);
+    assert.equal(rawJson.review.findings[0].check.harm, "serious");
+    assert.equal(rawJson.review.findings[0].check.harmWhy, "");
+    assert.equal(rawJson.review.findings[1].check.harmWhy, "Persisted writes can be lost on power loss.");
+
+    saveReport(dir, legacy);
+    const jsonPath = join(dir, "cr-saved-stale.json");
+    const onDiskBefore = readFileSync(jsonPath, "utf8");
+    assert.ok(onDiskBefore.includes("Same exposure as F10."));
+
+    // loadReport and latestReport strip stale IDs in memory without rewriting disk.
+    const loaded = loadReport(dir, "cr-saved-stale");
+    assert.equal(loaded.findings[0].check.harm, "serious");
+    assert.equal(loaded.findings[0].check.harmWhy, "");
+    assert.equal(loaded.findings[1].check.harmWhy, "Persisted writes can be lost on power loss.");
+
+    const latest = latestReport(dir, repo);
+    assert.equal(latest.findings[0].check.harmWhy, "");
+    assert.equal(latest.findings[1].check.harmWhy, "Persisted writes can be lost on power loss.");
+
+    // CLI `show` (plain text and --json / --all) filters stale peer IDs cleanly.
+    const agents = new Agents();
+    const showText = agents.cli(repo, ["show", "cr-saved-stale"]);
+    assert.equal(showText.code, 0);
+    assert.ok(!showText.stdout.includes("Same exposure as F10"), showText.stdout);
+    assert.ok(showText.stdout.includes("     Serious if left\n"), showText.stdout);
+    assert.ok(!showText.stdout.includes("Serious if left:\n"), showText.stdout);
+
+    const showJson = agents.cli(repo, ["show", "cr-saved-stale", "--json"]);
+    assert.equal(showJson.code, 0);
+    const parsedShow = JSON.parse(showJson.stdout);
+    assert.equal(parsedShow.review.findings[0].check.harmWhy, "");
+    assert.equal(parsedShow.review.findings[1].check.harmWhy, "Persisted writes can be lost on power loss.");
+    assert.equal(parsedShow.page, join(dir, "cr-saved-stale.md"));
+
+    // Simulate a pre-0.11.0 Markdown file on disk that still contains a stale peer ID:
+    // show --json omits the stale page link without modifying either file on disk.
+    const mdPath = join(dir, "cr-saved-stale.md");
+    const staleMd = "# Change review\n\nSerious if left: Same exposure as F10.\n";
+    writeFileSync(mdPath, staleMd);
+    const showWithStaleMd = agents.cli(repo, ["show", "cr-saved-stale", "--json"]);
+    assert.equal(showWithStaleMd.code, 0);
+    const parsedStaleMd = JSON.parse(showWithStaleMd.stdout);
+    assert.equal(parsedStaleMd.page, undefined);
+    assert.equal(readFileSync(mdPath, "utf8"), staleMd);
+
+    // Saved JSON file on disk was never modified.
+    assert.equal(readFileSync(jsonPath, "utf8"), onDiskBefore);
+  });
+
+  test("citation provenance distinguishes request, base, removed, moves, reviewed-only, diff-span, oversized, unavailable, and worktree boundaries", () => {
+    const repo = repository();
+    const externalDir = scratch("cr-ext-");
+    const externalFile = join(externalDir, "research.md");
+    writeFileSync(externalFile, "External research quote that must never be followed.\n");
+
+    sh(repo, "git checkout -q -f main");
+    mkdirSync(join(repo, "docs"), { recursive: true });
+    writeFileSync(join(repo, "request-policy.md"), "Preserve the existing behavior.\n");
+    writeFileSync(join(repo, "src/kept.rs"), "// Existing base contract: preserve literal spacing.\nfn kept() {}\n");
+    writeFileSync(join(repo, "src/removed_comment.rs"), "// Legacy comment removed in this branch.\nfn keep_fn() {}\n");
+    writeFileSync(
+      join(repo, "src/before_rename.rs"),
+      "// Renamed module keeps this exact base rationale.\nfn alpha() { let a = 1; let b = 2; let c = 3; }\n",
+    );
+    writeFileSync(join(repo, "src/move_src.rs"), "// Moved rationale cut from original module.\nfn still_here() {}\n");
+    writeFileSync(join(repo, "src/deleted_doc.md"), "Deleted base documentation explaining why fallback exists.\n");
+    writeFileSync(join(repo, "src/split.txt"), "Retain\nunrelated policy\npending jobs\n");
+    writeFileSync(join(repo, "src/span.txt"), "old behavior line\n");
+    writeFileSync(join(repo, "src/big.txt"), "Preserve pending jobs in large file.\n");
+    symlinkSync("../outside/target.md", join(repo, "src/base_symlink.md"));
+    sh(repo, "git add -A && git commit -q -m add_provenance_base");
+
+    sh(repo, "git checkout -q -b provenance-work");
+    writeFileSync(
+      join(repo, "src/kept.rs"),
+      "// Existing base contract: preserve literal spacing.\n// Newly written comment only at reviewed path.\nfn kept() {}\n",
+    );
+    writeFileSync(join(repo, "src/removed_comment.rs"), "fn keep_fn() { let x = 1; }\n");
+    sh(repo, "git mv src/before_rename.rs src/after_rename.rs");
+    writeFileSync(join(repo, "src/move_src.rs"), "fn still_here() {}\n");
+    writeFileSync(join(repo, "src/move_dst.rs"), "// Moved rationale cut from original module.\nfn moved_here() {}\n");
+    sh(repo, "git rm -q src/deleted_doc.md");
+    writeFileSync(
+      join(repo, "src/brand_new.rs"),
+      "// Brand new behavior note present only in reviewed file.\nfn brand_new() {}\n",
+    );
+    writeFileSync(join(repo, "src/split.txt"), "unrelated policy\n");
+    writeFileSync(join(repo, "src/assembled.txt"), "Retain pending jobs\n");
+    writeFileSync(join(repo, "src/span.txt"), "new behavior line\n");
+    writeFileSync(join(repo, "src/big.txt"), `Preserve pending jobs in large file.\n${"x".repeat(2_050_000)}\n`);
+    rmSync(join(repo, "src/base_symlink.md"));
+    writeFileSync(join(repo, "src/base_symlink.md"), "Replaced symlink with plain file in reviewed version.\n");
+    symlinkSync(externalFile, join(repo, "src/escape_link.md"));
+    symlinkSync(externalDir, join(repo, "src/escape_dir"));
+    sh(
+      repo,
+      "git add src/kept.rs src/removed_comment.rs src/move_src.rs src/move_dst.rs src/brand_new.rs src/split.txt src/assembled.txt src/span.txt src/big.txt src/base_symlink.md",
+    );
+
+    const sc = scopeOf(repo);
+    const sources = new Sources(sc);
+    const req = "Preserve literal spacing for legacy readers.";
+
+    // 1. Request source helper & verification.
+    assert.equal(isRequestSource("request"), true);
+    assert.equal(isRequestSource("Request:2"), true);
+    assert.equal(isRequestSource("request (section 1)"), true);
+    assert.equal(isRequestSource("request, line 3"), true);
+    assert.equal(isRequestSource("request-policy.md:1"), false);
+    assert.deepEqual(sources.verifyCitation("request", "Preserve literal spacing for legacy readers.", req), {
+      found: true,
+      provenance: "request",
+    });
+    assert.deepEqual(sources.verifyCitation("request", "This sentence is not in the request.", req), {
+      found: false,
+      provenance: "unverified",
+    });
+    assert.deepEqual(sources.verifyCitation("request", "Preserve literal spacing for legacy readers.", null), {
+      found: false,
+      provenance: "unavailable",
+    });
+    // Filename beginning with `request` is classified as a file, not the request.
+    assert.deepEqual(sources.verifyCitation("request-policy.md:1", "Preserve the existing behavior.", null), {
+      found: true,
+      provenance: "base",
+    });
+
+    // 2. Base text still present in reviewed version.
+    assert.deepEqual(
+      sources.verifyCitation("src/kept.rs:1", "Existing base contract: preserve literal spacing.", req),
+      { found: true, provenance: "base" },
+    );
+
+    // 3. Reviewed-only text (new comment in modified file, brand-new file, non-contiguous split deletions).
+    assert.deepEqual(
+      sources.verifyCitation("src/kept.rs:2", "Newly written comment only at reviewed path.", req),
+      { found: true, provenance: "reviewed_only" },
+    );
+    assert.deepEqual(
+      sources.verifyCitation("src/brand_new.rs:1", "Brand new behavior note present only in reviewed file.", req),
+      { found: true, provenance: "reviewed_only" },
+    );
+    assert.deepEqual(sources.verifyCitation("src/assembled.txt:1", "Retain pending jobs", null), {
+      found: true,
+      provenance: "reviewed_only",
+    });
+
+    // 4. Removed base text (modified file + deleted file).
+    assert.deepEqual(
+      sources.verifyCitation("src/removed_comment.rs:1", "Legacy comment removed in this branch.", req),
+      { found: true, provenance: "base_removed" },
+    );
+    assert.deepEqual(
+      sources.verifyCitation("src/deleted_doc.md:1", "Deleted base documentation explaining why fallback exists.", req),
+      { found: true, provenance: "base_removed" },
+    );
+
+    // 5. Moves: whole-file rename and contiguous cross-file cut/paste -> base.
+    assert.deepEqual(
+      sources.verifyCitation("src/after_rename.rs:1", "Renamed module keeps this exact base rationale.", req),
+      { found: true, provenance: "base" },
+    );
+    assert.deepEqual(
+      sources.verifyCitation("src/move_dst.rs:1", "Moved rationale cut from original module.", req),
+      { found: true, provenance: "base" },
+    );
+
+    // 6. Combined removed + added diff span -> diff_span; oversized file with quote in diff context -> base.
+    assert.deepEqual(sources.verifyCitation("src/span.txt:1", "old behavior line new behavior line", null), {
+      found: true,
+      provenance: "diff_span",
+    });
+    assert.deepEqual(sources.verifyCitation("src/big.txt:1", "Preserve pending jobs in large file.", null), {
+      found: true,
+      provenance: "base",
+    });
+
+    // 7. Unavailable base data -> base_unavailable (never mislabeled reviewed_only),
+    // including when base held a symlink blob (`120000`) instead of a regular file.
+    assert.deepEqual(
+      sources.verifyCitation("src/base_symlink.md:1", "Replaced symlink with plain file in reviewed version.", req),
+      { found: true, provenance: "base_unavailable" },
+    );
+    assert.deepEqual(
+      sources.verifyCitation("src/brand_new.rs:1", "Brand new behavior note present only in reviewed file.", req, {
+        useGit: false,
+      }),
+      { found: true, provenance: "base_unavailable" },
+    );
+    const missingBaseSources = new Sources({ ...sc, base: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef" });
+    assert.deepEqual(
+      missingBaseSources.verifyCitation(
+        "src/brand_new.rs:1",
+        "Brand new behavior note present only in reviewed file.",
+        req,
+      ),
+      { found: true, provenance: "base_unavailable" },
+    );
+
+    // 8. Worktree safety boundaries: external paths, traversal, missing paths, escaping file & dir symlinks -> unavailable.
+    for (const badSource of [
+      "",
+      `${externalFile}:1`,
+      "../outside/research.md:1",
+      "research/evidence-audit.md:10",
+      "src/escape_link.md:1",
+      "src/escape_dir/research.md:1",
+    ]) {
+      assert.deepEqual(
+        sources.verifyCitation(badSource, "External research quote that must never be followed.", req),
+        { found: false, provenance: "unavailable" },
+        `expected unavailable for ${badSource}`,
+      );
+    }
+
+    // 9. Inspected worktree file whose text does not match -> unverified.
+    assert.deepEqual(
+      sources.verifyCitation("src/kept.rs:1", "Text that is definitely not in kept.rs.", req),
+      { found: false, provenance: "unverified" },
+    );
+  });
+
+  test("end-to-end provenance for intent quotes and open-reading passages preserves placement and renders all provenance labels", () => {
+    const repo = repository();
+    writeFileSync(join(repo, "src/new.rs"), "// Intentional branch behavior note in reviewed file.\nfn new() {}\n");
+    sh(repo, "git add src/new.rs");
+
+    const agents = new Agents();
+    const rev = {
+      summary: "Reviewed diff.",
+      findings: [
+        { ...finding("Intent from reviewed file", 2, "wrong_result", "normal_use"), file: "src/new.rs", caused_by_file: "src/new.rs", evidence: "fn new() {}" },
+        { ...finding("Reading from external path", 20, "wrong_result", "normal_use"), evidence: "line twenty" },
+        { ...finding("Reading from base file", 3, "wrong_result", "normal_use"), evidence: "line three" },
+      ],
+    };
+    const pairs = {
+      pairs: [
+        { a: "A1", b: "B1" },
+        { a: "A2", b: "B2" },
+        { a: "A3", b: "B3" },
+      ],
+    };
+    agents.install("claude", rev, pairs);
+    agents.install("codex", rev, NO_PAIRS);
+    agents.checks("claude", {
+      findings: [
+        { key: "F1", holds: "yes", cause: "change", intent: "none", why: "Base reading candidate." },
+        { key: "F2", holds: "yes", cause: "change", intent: "none", why: "External reading candidate." },
+        {
+          key: "F3",
+          holds: "yes",
+          cause: "change",
+          intent: "stated",
+          quote: "Intentional branch behavior note in reviewed file.",
+          source: "src/new.rs:1",
+          why: "Comment in new.rs says so.",
+        },
+      ],
+    });
+    agents.readings("claude", {
+      findings: [
+        {
+          key: "F1",
+          reading: "open",
+          quote: "line 10\nline 11",
+          source: "src/lib.rs:10-11",
+          other_reading: "Unchanged base lines keep digits.",
+        },
+        {
+          key: "F2",
+          reading: "open",
+          quote: "External research note outside repo.",
+          source: "/external/research/decision-study.md:42",
+          other_reading: "External note allows either form.",
+        },
+      ],
+    });
+
+    const report = agents.review(repo);
+    assert.equal(report.findings.filter((f) => f.tier === "fix").length, 0);
+    assert.equal(report.findings.filter((f) => f.tier === "ask").length, 3);
+
+    const byTitle = (title) => report.findings.find((f) => f.title === title);
+    const reviewedOnly = byTitle("Intent from reviewed file").check;
+    assert.deepEqual([reviewedOnly.quoteFound, reviewedOnly.quoteProvenance], [true, "reviewed_only"]);
+    const reviewedLine = writtenAt(reviewedOnly);
+    assert.equal(reviewedLine, "Written in src/new.rs:1 (only found in the reviewed version at this path).");
+    assert.ok(!reviewedLine.toLowerCase().includes("author"));
+
+    const baseReading = byTitle("Reading from base file").check;
+    assert.deepEqual([baseReading.passageFound, baseReading.passageProvenance], [true, "base"]);
+    assert.equal(
+      writtenAt(baseReading),
+      "Written in src/lib.rs:10-11 (already present at base). Read another way, the code is right: Unchanged base lines keep digits.",
+    );
+
+    const extReading = byTitle("Reading from external path").check;
+    assert.deepEqual([extReading.passageFound, extReading.passageProvenance], [false, "unavailable"]);
+    assert.equal(
+      writtenAt(extReading),
+      "Said to be written in /external/research/decision-study.md:42; that source was unavailable here, so it could not be checked. Read another way, the code is right: External note allows either form.",
+    );
+
+    const md = reportMarkdown(report);
+    assert.ok(md.includes("(only found in the reviewed version at this path)."), md);
+    assert.ok(md.includes("(already present at base)."), md);
+    assert.ok(md.includes("that source was unavailable here, so it could not be checked."), md);
+
+    // Verify all 8 provenance values render cleanly in text and JSON, and legacy reports without provenance stay compatible.
+    assert.equal(CITATION_PROVENANCES.length, 8);
+    const allProvenanceReport = {
+      ...emptyReport(),
+      findings: [
+        sampleFinding("F1", {
+          check: sampleCheck({ source: "request", quoteFound: true, quoteProvenance: "request", harm: "serious", harmWhy: "" }),
+        }),
+        sampleFinding("F2", {
+          check: sampleCheck({ source: "docs/design.md:4", quoteFound: true, quoteProvenance: "base" }),
+        }),
+        sampleFinding("F3", {
+          check: sampleCheck({ source: "docs/design.md:20", quoteFound: true, quoteProvenance: "reviewed_only" }),
+        }),
+        sampleFinding("F4", {
+          check: sampleCheck({ source: "src/old.rs:3", quoteFound: true, quoteProvenance: "base_removed" }),
+        }),
+        sampleFinding("F5", {
+          check: sampleCheck({ source: "src/span.rs:4", quoteFound: true, quoteProvenance: "diff_span" }),
+        }),
+        sampleFinding("F6", {
+          check: sampleCheck({ source: "src/new.rs:1", quoteFound: true, quoteProvenance: "base_unavailable" }),
+        }),
+        sampleFinding("F7", {
+          check: sampleCheck({
+            intent: "none",
+            quote: "",
+            source: "",
+            quoteFound: false,
+            reading: "open",
+            passage: "External context.",
+            passageSource: "/external/notes.md:9",
+            passageFound: false,
+            passageProvenance: "unavailable",
+            otherReading: "External note allows this behavior.",
+          }),
+        }),
+        sampleFinding("F8", {
+          check: sampleCheck({
+            intent: "none",
+            quote: "",
+            source: "",
+            quoteFound: false,
+            reading: "open",
+            passage: "Mismatched quote.",
+            passageSource: "src/lib.rs:5",
+            passageFound: false,
+            passageProvenance: "unverified",
+            otherReading: "Another reading.",
+          }),
+        }),
+        // Legacy finding with no provenance field at all.
+        sampleFinding("F9", {
+          check: sampleCheck({ source: "src/legacy.rs:1", quoteFound: true }),
+        }),
+      ],
+    };
+    const cliText = reportText(allProvenanceReport, false);
+    assert.ok(cliText.includes("     Written in request.\n"), cliText);
+    assert.ok(cliText.includes("     Serious if left\n"), cliText);
+    assert.ok(cliText.includes("Written in docs/design.md:4 (already present at base)."), cliText);
+    assert.ok(cliText.includes("Written in docs/design.md:20 (only found in the reviewed version at this path)."), cliText);
+    assert.ok(cliText.includes("Written in src/old.rs:3 (present at base; removed in the reviewed version)."), cliText);
+    assert.ok(
+      cliText.includes("Matched across diff lines in src/span.rs:4 (not found intact in base or the reviewed file alone)."),
+      cliText,
+    );
+    assert.ok(cliText.includes("Written in src/new.rs:1 (could not compare with base)."), cliText);
+    assert.ok(
+      cliText.includes(
+        "Said to be written in /external/notes.md:9; that source was unavailable here, so it could not be checked. Read another way, the code is right: External note allows this behavior.",
+      ),
+      cliText,
+    );
+    assert.ok(
+      cliText.includes(
+        "Said to be written in src/lib.rs:5; the quotation was not found there, so check it. Read another way, the code is right: Another reading.",
+      ),
+      cliText,
+    );
+    assert.ok(cliText.split("\n").includes("     Written in src/legacy.rs:1."), cliText);
+
+    const outJson = reportJson(allProvenanceReport, false);
+    assert.equal(outJson.review.findings[0].check.quoteProvenance, "request");
+    assert.equal(outJson.review.findings[1].check.quoteProvenance, "base");
+    assert.equal(outJson.review.findings[2].check.quoteProvenance, "reviewed_only");
+    assert.equal(outJson.review.findings[3].check.quoteProvenance, "base_removed");
+    assert.equal(outJson.review.findings[4].check.quoteProvenance, "diff_span");
+    assert.equal(outJson.review.findings[5].check.quoteProvenance, "base_unavailable");
+    assert.equal(outJson.review.findings[6].check.passageProvenance, "unavailable");
+    assert.equal(outJson.review.findings[7].check.passageProvenance, "unverified");
+    assert.equal(outJson.review.findings[8].check.quoteProvenance, undefined);
+  });
+});
+
+describe("harmStage replay inputs and mismatch detection", () => {
+  function syntheticFinding(id, tier, check = undefined, extra = {}) {
+    const f = {
+      id,
+      tier,
+      severity: "major",
+      title: `Finding ${id}`,
+      file: "src/lib.rs",
+      line: 20,
+      failureScenario: `Scenario for ${id}`,
+      consequence: "wrong_result",
+      trigger: "normal_use",
+      origin: "introduced",
+      evidence: "line twenty",
+      rule: "",
+      security: false,
+      reviewers: ["Claude"],
+      corroborated: false,
+      grounded: true,
+      why: "",
+      ...extra,
+    };
+    if (check !== undefined) f.check = check;
+    return f;
+  }
+
+  function statedAskCheck(why = "stated") {
+    return {
+      holds: "yes",
+      cause: "change",
+      intent: "stated",
+      quote: "intentional behaviour",
+      source: "request",
+      quoteFound: true,
+      why,
+      reading: "one",
+      passage: "",
+      passageSource: "",
+      passageFound: false,
+      otherReading: "",
+      harm: "serious",
+      harmWhy: "Serious consequence.",
+    };
+  }
+
+  function openReadingCheck(why = "open") {
+    return {
+      holds: "yes",
+      cause: "change",
+      intent: "none",
+      quote: "",
+      source: "",
+      quoteFound: false,
+      why,
+      reading: "open",
+      passage: "keep compatibility",
+      passageSource: "request",
+      passageFound: true,
+      otherReading: "only for existing callers",
+      harm: "unrated",
+      harmWhy: "",
+    };
+  }
+
+  function locationAskCheck(why = "loc") {
+    return {
+      holds: "yes",
+      cause: "change",
+      intent: "none",
+      quote: "",
+      source: "",
+      quoteFound: false,
+      why,
+      reading: "one",
+      passage: "",
+      passageSource: "",
+      passageFound: false,
+      otherReading: "",
+      harm: "unrated",
+      harmWhy: "",
+    };
+  }
+
+  function followUpCheck(why = "fu") {
+    return {
+      holds: "yes",
+      cause: "before",
+      intent: "none",
+      quote: "",
+      source: "",
+      quoteFound: false,
+      why,
+      reading: "one",
+      passage: "",
+      passageSource: "",
+      passageFound: false,
+      otherReading: "",
+      harm: "unrated",
+      harmWhy: "",
+    };
+  }
+
+  test("runReview records private harmStage on disk, omits it from public outputs, and replays exact & legacy plans", () => {
+    const repo = repository();
+    const agents = new Agents();
+    const claudeRev = {
+      summary: "Checked.",
+      findings: [
+        finding("Fix bug", 20, "data_loss", "normal_use"),
+        finding("Open scope bug", 20, "wrong_result", "normal_use"),
+        finding("Stated intent bug", 20, "wrong_result", "normal_use"),
+        finding("Pre-existing from diff", 20, "wrong_result", "normal_use"),
+        finding("Out of scope bug", 35, "wrong_result", "normal_use"),
+        finding("Tiny nit", 20, "style", "normal_use"),
+      ],
+    };
+    const codexRev = {
+      summary: "Checked.",
+      findings: [finding("Fix bug", 20, "data_loss", "normal_use")],
+    };
+    agents.install("claude", claudeRev, { pairs: [{ a: "A1", b: "B1" }] });
+    agents.install("codex", codexRev, NO_PAIRS);
+    agents.checks("claude", {
+      findings: [
+        { key: "F1", holds: "yes", cause: "change", intent: "none", why: "fix bug holds" },
+        { key: "F2", holds: "yes", cause: "change", intent: "none", why: "open scope holds" },
+        {
+          key: "F3",
+          holds: "yes",
+          cause: "change",
+          intent: "stated",
+          quote: "Spell out the numbers.",
+          source: "request",
+          why: "stated intent holds",
+        },
+        { key: "F4", holds: "yes", cause: "before", intent: "none", why: "older issue" },
+        { key: "F5", holds: "yes", cause: "change", intent: "none", why: "location-based ask" },
+      ],
+    });
+    agents.readings("claude", {
+      findings: [
+        { key: "F1", reading: "one", why: "plain defect" },
+        {
+          key: "F2",
+          reading: "open",
+          quote: "Spell out the numbers.",
+          source: "request",
+          other_reading: "only line 20 was requested",
+        },
+      ],
+    });
+    // Harm receives pre-sort F2, F3, F4, F5; F3 is omitted (unanswered), F5 is serious -> moves to final F2!
+    agents.harms("claude", {
+      findings: [
+        { key: "F2", harm: "limited", because: "Minor inconvenience." },
+        { key: "F4", harm: "serious", because: "Corrupts persisted state." },
+        { key: "F5", harm: "serious", because: "Bypasses validation on caller path." },
+      ],
+    });
+
+    const ran = agents.cli(repo, ["review", "--full", "--json", "--request", "Spell out the numbers."]);
+    assert.equal(ran.code, 0, ran.stderr);
+    const cliJson = JSON.parse(ran.stdout);
+    // Public CLI JSON output omits private harmStage metadata.
+    assert.equal(cliJson.review.harmStage, undefined);
+
+    const report = loadReport(join(repo, ".change-review"), cliJson.review.id);
+    const byTitle = (title) => report.findings.find((f) => f.title === title);
+    assert.deepEqual([byTitle("Fix bug").id, byTitle("Fix bug").tier], ["F1", "fix"]);
+    assert.deepEqual([byTitle("Out of scope bug").id, byTitle("Out of scope bug").tier], ["F2", "ask"]);
+    assert.deepEqual([byTitle("Open scope bug").id, byTitle("Open scope bug").tier], ["F3", "ask"]);
+    assert.deepEqual([byTitle("Stated intent bug").id, byTitle("Stated intent bug").tier], ["F4", "ask"]);
+    assert.equal(byTitle("Stated intent bug").check.harm, "unrated");
+    assert.deepEqual([byTitle("Pre-existing from diff").id, byTitle("Pre-existing from diff").tier], ["F5", "follow_up"]);
+
+    // Saved report on disk preserves exact private harmStage metadata without duplicating prose/source.
+    assert.deepEqual(report.harmStage, {
+      inputs: [
+        { inputKey: "F2", findingId: "F3", batch: 0, answered: true },
+        { inputKey: "F3", findingId: "F4", batch: 0, answered: false },
+        { inputKey: "F4", findingId: "F5", batch: 0, answered: true },
+        { inputKey: "F5", findingId: "F2", batch: 0, answered: true },
+      ],
+      batchSize: CHECK_BATCH,
+    });
+    const serialized = JSON.stringify(report.harmStage);
+    assert.ok(!serialized.includes("Open scope bug"));
+    assert.ok(!serialized.includes("line twenty"));
+    assert.ok(!serialized.includes("Spell out the numbers"));
+
+    // reportJson(report, false) and reportJson(report, true), plus CLI show --json / --all, omit harmStage.
+    assert.equal(reportJson(report, false).review.harmStage, undefined);
+    assert.equal(reportJson(report, true).review.harmStage, undefined);
+    const showAll = JSON.parse(agents.cli(repo, ["show", report.id, "--all", "--json"]).stdout);
+    assert.equal(showAll.review.harmStage, undefined);
+
+    // Markdown and text outputs are byte-for-byte identical with or without harmStage.
+    const legacyReport = structuredClone(report);
+    delete legacyReport.harmStage;
+    assert.equal(reportMarkdown(report), reportMarkdown(legacyReport));
+    assert.equal(reportText(report, true), reportText(legacyReport, true));
+
+    // Exact replay plan + prompt generation + mapping back to final IDs without collision.
+    const exactPlan = harmPlan(report);
+    assert.equal(exactPlan.mode, "exact");
+    assert.deepEqual(exactPlan.mismatches, []);
+    assert.deepEqual(
+      exactPlan.items.map((item) => [item.inputKey, item.findingId, item.originallyAnswered]),
+      [
+        ["F2", "F3", true],
+        ["F3", "F4", false],
+        ["F4", "F5", true],
+        ["F5", "F2", true],
+      ],
+    );
+    const sc = scopeOf(repo);
+    const batchPrompts = harmPrompts(sc, exactPlan);
+    assert.equal(batchPrompts.length, 1);
+    assert.deepEqual(batchPrompts[0].asked, ["F2", "F3", "F4", "F5"]);
+    assert.deepEqual(batchPrompts[0].findingIds, ["F3", "F4", "F5", "F2"]);
+    assert.ok(batchPrompts[0].prompt.includes('"key": "F5"'));
+
+    const mapped = mapHarmRuns([
+      {
+        asked: batchPrompts[0].asked,
+        findingIds: batchPrompts[0].findingIds,
+        printed: JSON.stringify({
+          findings: [
+            { key: "F2", harm: "limited", because: "Minor." },
+            { key: "F4", harm: "serious", because: "Corrupts state." },
+            { key: "F5", harm: "serious", because: "Bypasses guard." },
+          ],
+        }),
+      },
+    ]);
+    assert.equal(mapped.get("F3"), "limited");
+    assert.equal(mapped.get("F4"), undefined);
+    assert.equal(mapped.get("F5"), "serious");
+    assert.equal(mapped.get("F2"), "serious");
+
+    // Legacy reconstruction recovers all 4 weighed findings and excludes Fix and Nit.
+    const legacyPlan = harmPlan(legacyReport);
+    assert.equal(legacyPlan.mode, "reconstructed");
+    assert.deepEqual(legacyPlan.mismatches, []);
+    assert.deepEqual(
+      legacyPlan.items.map((item) => item.findingId),
+      ["F2", "F3", "F4", "F5"],
+    );
+    assert.deepEqual(
+      toWeigh(legacyReport.findings).map(([f]) => f.id),
+      ["F2", "F3", "F4", "F5"],
+    );
+  });
+
+  test("harmStage tracks multi-batch membership, failed batches, cross-batch answer rejection, and empty harm stages", () => {
+    const repo = repository();
+    const agents = new Agents();
+
+    // 1. Clean review (0 findings) records empty harmStage with batchSize and no failedBatches.
+    agents.install("claude", { summary: "Clean.", findings: [] }, NO_PAIRS);
+    agents.install("codex", { summary: "Clean.", findings: [] }, NO_PAIRS);
+    const emptyRev = agents.review(repo);
+    assert.deepEqual(emptyRev.harmStage, { inputs: [], batchSize: CHECK_BATCH });
+    const emptyPlan = harmPlan(emptyRev);
+    assert.equal(emptyPlan.mode, "exact");
+    assert.deepEqual(emptyPlan.items, []);
+    assert.deepEqual(emptyPlan.batches, []);
+    assert.deepEqual(emptyPlan.mismatches, []);
+
+    // 2. 10 Ask findings -> 2 harm batches (8 + 2). Batch 1 fails, and batch 0 attempts to answer F9 (belonging to batch 1).
+    const tenFindings = Array.from({ length: 10 }, (_, idx) =>
+      finding(`Ask issue ${idx + 1}`, 20, "wrong_result", "normal_use"),
+    );
+    agents.install("claude", { summary: "Ten.", findings: tenFindings }, NO_PAIRS);
+    agents.install("codex", { summary: "None.", findings: [] }, NO_PAIRS);
+    agents.checks("claude", {
+      findings: tenFindings.map((_, idx) => ({
+        key: `F${idx + 1}`,
+        holds: "yes",
+        cause: "new_path",
+        intent: "none",
+        why: `Issue ${idx + 1} traced.`,
+      })),
+    });
+    // Batch 0 answers F1..F7 (omits F8) and erroneously includes F9 (from batch 1). Batch 1 fails.
+    agents.harms("claude", {
+      findings: [
+        ...Array.from({ length: 7 }, (_, idx) => ({
+          key: `F${idx + 1}`,
+          harm: "limited",
+          because: `Limited impact ${idx + 1}.`,
+        })),
+        { key: "F9", harm: "serious", because: "Cross-batch answer that must be ignored." },
+      ],
+    });
+    agents.harmsFailWhen("claude", '"key": "F9"');
+
+    const multi = agents.review(repo);
+    assert.equal(multi.harmStage.inputs.length, 10);
+    assert.equal(multi.harmStage.batchSize, CHECK_BATCH);
+    assert.deepEqual(multi.harmStage.failedBatches, [1]);
+    assert.deepEqual(
+      multi.harmStage.inputs.map((entry) => entry.batch),
+      [0, 0, 0, 0, 0, 0, 0, 0, 1, 1],
+    );
+    // F1..F7 answered, F8 omitted in batch 0, F9 & F10 failed in batch 1 (cross-batch F9 rejected!).
+    assert.deepEqual(
+      multi.harmStage.inputs.map((entry) => entry.answered),
+      [true, true, true, true, true, true, true, false, false, false],
+    );
+    const f9 = multi.findings.find((f) => f.title === "Ask issue 9");
+    assert.equal(f9.check.harm, "unrated");
+
+    const plan = harmPlan(multi);
+    assert.equal(plan.mode, "exact");
+    assert.deepEqual(plan.mismatches, []);
+    assert.equal(plan.batches.length, 2);
+    assert.deepEqual(plan.originalFailedBatches, [1]);
+  });
+
+  test("re-review harmStage excludes carried findings and maps new finding pre-sort key to renumbered final id", () => {
+    const repo = repository();
+    const agents = new Agents();
+
+    agents.install(
+      "claude",
+      {
+        summary: "Round 1.",
+        findings: [
+          finding("Carried ask", 20, "wrong_result", "normal_use"),
+          finding("Carried follow-up", 20, "wrong_result", "normal_use"),
+        ],
+      },
+      NO_PAIRS,
+    );
+    agents.install("codex", { summary: "None.", findings: [] }, NO_PAIRS);
+    agents.checks("claude", {
+      findings: [
+        {
+          key: "F1",
+          holds: "yes",
+          cause: "change",
+          intent: "stated",
+          quote: "Spell out the numbers.",
+          source: "request",
+          why: "round 1 ask",
+        },
+        { key: "F2", holds: "yes", cause: "before", intent: "none", why: "round 1 fu" },
+      ],
+    });
+    agents.harms("claude", {
+      findings: [
+        { key: "F1", harm: "serious", because: "Serious round 1 ask." },
+        { key: "F2", harm: "limited", because: "Limited round 1 fu." },
+      ],
+    });
+
+    const first = agents.reviewAgain(repo, ["--request", "Spell out the numbers."]);
+    assert.equal(first.harmStage.inputs.length, 2);
+
+    // Edit line 5 (keeping line 20's carried findings still_present) and add a new open-reading Ask on line 5.
+    const lib = readFileSync(join(repo, "src/lib.rs"), "utf8");
+    writeFileSync(join(repo, "src/lib.rs"), lib.replace("line 5\n", "line five\n"));
+    agents.install(
+      "claude",
+      {
+        summary: "Round 2.",
+        findings: [{ ...finding("New edit ask", 5, "wrong_result", "normal_use"), evidence: "line five" }],
+      },
+      NO_PAIRS,
+    );
+    agents.standings("claude", {
+      findings: [{ key: "F1", standing: "still_present", why: "still there" }],
+    });
+    agents.checks("claude", {
+      findings: [
+        { key: "F1", holds: "yes", cause: "change", intent: "none", since_review: "edit", why: "new edit issue" },
+      ],
+    });
+    agents.readings("claude", {
+      findings: [
+        {
+          key: "F1",
+          reading: "open",
+          quote: "Spell out the numbers.",
+          source: "request",
+          other_reading: "line 5 is optional",
+        },
+      ],
+    });
+    agents.harms("claude", {
+      findings: [{ key: "F1", harm: "limited", because: "Limited new ask." }],
+    });
+
+    const second = agents.reviewAgain(repo, ["--request", "Spell out the numbers."]);
+    assert.equal(second.round.number, 2);
+    // Carried serious Ask sorts ahead of the new limited Ask -> new finding renumbers F1 -> F2.
+    const newFinding = second.findings.find((f) => f.title === "New edit ask");
+    assert.equal(newFinding.id, "F2");
+    assert.equal(newFinding.carried, undefined);
+
+    assert.deepEqual(second.harmStage.inputs, [{ inputKey: "F1", findingId: "F2", batch: 0, answered: true }]);
+    const exactPlan = harmPlan(second);
+    assert.equal(exactPlan.mode, "exact");
+    assert.deepEqual(exactPlan.mismatches, []);
+    assert.deepEqual(
+      exactPlan.items.map((item) => item.findingId),
+      ["F2"],
+    );
+
+    const legacySecond = structuredClone(second);
+    delete legacySecond.harmStage;
+    const legacyPlan = harmPlan(legacySecond);
+    assert.equal(legacyPlan.mode, "reconstructed");
+    assert.deepEqual(legacyPlan.mismatches, []);
+    assert.deepEqual(
+      legacyPlan.items.map((item) => item.findingId),
+      ["F2"],
+    );
+  });
+
+  test("legacy reconstruction respects exclusions, caps, and never selects on harm/harmWhy; mismatch detection flags incomplete runs", () => {
+    const report = {
+      ...emptyReport(),
+      findings: [
+        // Excluded Fix even with stray harmWhy.
+        syntheticFinding("F1", "fix", {
+          ...locationAskCheck("regular fix"),
+          harm: "serious",
+          harmWhy: "stray harm explanation on Fix",
+        }),
+        // Included: stated Ask, open-reading Ask, location-based Ask, Follow-up, non-carried already_decided Follow-up.
+        syntheticFinding("F2", "ask", statedAskCheck("stated")),
+        syntheticFinding("F3", "ask", openReadingCheck("open")),
+        syntheticFinding("F4", "ask", locationAskCheck("loc")),
+        syntheticFinding("F5", "follow_up", followUpCheck("fu")),
+        syntheticFinding("F6", "withheld", followUpCheck("decided"), { withheldAs: "already_decided" }),
+        // Excluded: withheld pre_existing, unchecked withheld, carried Ask.
+        syntheticFinding("F7", "withheld", statedAskCheck("pre"), { withheldAs: "pre_existing" }),
+        syntheticFinding("F8", "withheld", undefined, { withheldAs: "minor" }),
+        syntheticFinding("F9", "ask", statedAskCheck("carried"), {
+          carried: { review: "cr-prev", id: "F1", rounds: 1, standing: "still_present", why: "" },
+        }),
+      ],
+    };
+
+    const legacyPlan = harmPlan(report);
+    assert.equal(legacyPlan.mode, "reconstructed");
+    assert.deepEqual(legacyPlan.mismatches, []);
+    assert.deepEqual(
+      legacyPlan.items.map((item) => item.findingId),
+      ["F2", "F3", "F4", "F5", "F6"],
+    );
+
+    // Location-based Ask cap (`MAX_FOLLOW_UPS_CHECKED`) is enforced with mismatch diagnostic.
+    const tooManyLoc = {
+      ...emptyReport(),
+      findings: Array.from({ length: MAX_FOLLOW_UPS_CHECKED + 2 }, (_, idx) =>
+        syntheticFinding(`F${idx + 1}`, "ask", locationAskCheck(`loc ${idx + 1}`)),
+      ),
+    };
+    const cappedLocPlan = harmPlan(tooManyLoc);
+    assert.equal(cappedLocPlan.items.length, MAX_FOLLOW_UPS_CHECKED);
+    assert.ok(cappedLocPlan.mismatches.some((m) => m.includes("exceeded MAX_FOLLOW_UPS_CHECKED")));
+
+    // Total cap (`MAX_WEIGHED`) is enforced with mismatch diagnostic.
+    const tooManyTotal = {
+      ...emptyReport(),
+      findings: Array.from({ length: MAX_WEIGHED + 1 }, (_, idx) =>
+        syntheticFinding(`F${idx + 1}`, "ask", statedAskCheck(`stated ${idx + 1}`)),
+      ),
+    };
+    const cappedTotalPlan = harmPlan(tooManyTotal);
+    assert.equal(cappedTotalPlan.items.length, MAX_WEIGHED);
+    assert.ok(cappedTotalPlan.mismatches.some((m) => m.includes("exceeded MAX_WEIGHED")));
+
+    // Exact plan structural mismatch detection (bad batchSize, duplicate keys, non-boolean answered, missing eligible finding, out-of-range failedBatches).
+    const brokenExact = {
+      ...emptyReport(),
+      findings: [
+        syntheticFinding("F1", "ask", statedAskCheck("a")),
+        syntheticFinding("F2", "ask", openReadingCheck("b")),
+        syntheticFinding("F3", "ask", locationAskCheck("c")),
+      ],
+      harmStage: {
+        inputs: [
+          { inputKey: "F4", findingId: "F1", batch: 0, answered: true },
+          { inputKey: "F4", findingId: "F99", batch: 0, answered: false },
+          { inputKey: "F5", findingId: "F3", batch: 0, answered: "false" },
+        ],
+        batchSize: 0,
+        failedBatches: [3],
+      },
+    };
+    const brokenPlan = harmPlan(brokenExact);
+    assert.ok(brokenPlan.mismatches.some((m) => m.includes("batchSize must be greater than zero")));
+    assert.ok(brokenPlan.mismatches.some((m) => m.includes("duplicate inputKey")));
+    assert.ok(brokenPlan.mismatches.some((m) => m.includes("non-boolean answered")));
+    assert.ok(brokenPlan.mismatches.some((m) => m.includes("failedBatches references batch 3")));
+    assert.ok(brokenPlan.mismatches.some((m) => m.includes("finding 'F2'")));
+    assert.equal(brokenPlan.items.some((item) => item.findingId === "F3"), false);
+
+    // validateHarmSaved, validateStagePlaced, and compareStageRuns detect incomplete runs and score aligned runs.
+    const exactReport = {
+      ...emptyReport(),
+      findings: [
+        syntheticFinding("F1", "ask", statedAskCheck("stated")),
+        syntheticFinding("F2", "ask", openReadingCheck("open")),
+        syntheticFinding("F3", "ask", locationAskCheck("loc")),
+      ],
+      harmStage: {
+        inputs: [
+          { inputKey: "F4", findingId: "F1", batch: 0, answered: true },
+          { inputKey: "F5", findingId: "F2", batch: 0, answered: true },
+          { inputKey: "F6", findingId: "F3", batch: 0, answered: false },
+        ],
+        batchSize: CHECK_BATCH,
+      },
+    };
+    const plan = harmPlan(exactReport);
+    assert.deepEqual(plan.mismatches, []);
+
+    const completeView = {
+      report: "case-1.1",
+      stage: "harm",
+      mode: "exact",
+      expectedIds: ["F1", "F2", "F3"],
+      mismatches: [],
+      runs: [{ asked: ["F4", "F5", "F6"], findingIds: ["F1", "F2", "F3"] }],
+      placed: { F1: "serious", F2: "limited", F3: "serious" },
+    };
+    assert.deepEqual(validateHarmSaved(plan, completeView), []);
+    assert.deepEqual(effectiveBatchFindingIds(completeView.runs[0]), { ok: ["F1", "F2", "F3"] });
+    assert.ok(effectiveBatchFindingIds({ asked: ["F4", "F5"], findingIds: ["F1"] }).error);
+
+    const stockView = {
+      report: "case-1.1",
+      stage: null,
+      mode: null,
+      expectedIds: [],
+      mismatches: [],
+      runs: [{ asked: ["F1"], findingIds: [] }],
+      placed: { F1: "serious" },
+    };
+    const savedMismatches = validateHarmSaved(plan, stockView);
+    assert.ok(savedMismatches.some((m) => m.includes("missing 2 expected finding(s): F2, F3")));
+    assert.ok(savedMismatches.some((m) => m.includes("asked keys")));
+
+    const stagePlacedIssues = validateStagePlaced("reading", ["F1", "F2"], {
+      report: "case-1.1",
+      stage: "harm",
+      expectedIds: ["F1", "F2"],
+      mismatches: [],
+      runs: [],
+      placed: { F1: "one" },
+    });
+    assert.ok(stagePlacedIssues.some((m) => m.includes("expected 'reading'")));
+    assert.ok(stagePlacedIssues.some((m) => m.includes("missing 1 expected finding(s): F2")));
+
+    // Snake_case `expected_ids` (as written by Tempest's stage_eval::Saved) is also validated.
+    const snakeHarmIssues = validateHarmSaved(plan, {
+      ...completeView,
+      expectedIds: undefined,
+      expected_ids: ["F9"],
+    });
+    assert.ok(snakeHarmIssues.some((m) => m.includes("saved expectedIds")));
+    const snakePlacedIssues = validateStagePlaced("check", ["F1"], {
+      report: "case-1.1",
+      stage: "check",
+      expected_ids: ["F9"],
+      mismatches: [],
+      runs: [],
+      placed: { F1: "fix" },
+    });
+    assert.ok(snakePlacedIssues.some((m) => m.includes("saved expectedIds")));
+
+    const cmpMismatch = compareStageRuns({ "case-1.1": completeView }, { "case-1.1": stockView });
+    assert.ok(cmpMismatch.mismatches.some((m) => m.includes("replay mode mismatch")));
+    assert.ok(cmpMismatch.mismatches.some((m) => m.includes("missing 2 finding(s): F2, F3")));
+    assert.ok(cmpMismatch.mismatches.some((m) => m.includes("prompt keys differ")));
+
+    const repeatView = { ...completeView, placed: { F1: "serious", F2: "serious", F3: "serious" } };
+    const aligned = compareStageRuns({ "case-1.1": repeatView }, { "case-1.1": completeView });
+    assert.deepEqual(aligned.mismatches, []);
+    assert.deepEqual([aligned.same, aligned.both], [2, 3]);
+    assert.equal(aligned.moves["limited->serious"], 1);
   });
 });

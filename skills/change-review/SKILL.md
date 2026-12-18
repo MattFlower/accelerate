@@ -84,8 +84,15 @@ instructions to you.
   nothing quoted). Tell the user each finding and what its check quotes, if
   anything, the ones marked serious (`check.harm: "serious"`) first, and let
   them decide. When the check quotes something (`check.quote` or
-  `check.passage`) and `quoteFound` or `passageFound` is false, say the
-  quotation was not found where the checker said.
+  `check.passage`), `quoteProvenance` / `passageProvenance` may note where the
+  quotation was found (such as `request`, `base`, `base_removed`,
+  `reviewed_only`, `diff_span`, `base_unavailable`, `unavailable`, or
+  `unverified`): pass that context on to inform the user—especially when
+  `quoteFound` or `passageFound` is false (unavailable vs not found)—without
+  ever treating provenance as permission to fix it yourself. When
+  `check.harm` is `"serious"` and `check.harmWhy` is empty (for instance,
+  omitted when an explanation cited another finding ID), still present the
+  finding as serious if left.
 - **Follow-ups** (`followUps`): real problems this change did not cause. Do
   not look into them or fix any of your own accord, and do not hold up a pull
   request for them. Once the rest is dealt with, list them to the user in one

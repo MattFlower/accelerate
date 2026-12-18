@@ -90,9 +90,19 @@ saved review looks only at what was edited since: see "Re-review".
    under which the code is right, is defensible? As in the check, an answer
    about a finding that run was not given is ignored.
 9. **Harm question**, asked only of what is headed for Ask first or
-   Follow-ups: would leaving it be serious or limited? It orders those lists
-   and moves nothing. The prompt also asks how the problem is reached; that
-   answer is kept in the wording and ignored.
+   Follow-ups: would leaving it be serious or limited, grounded in a realistic,
+   reachable trigger? It orders those lists and moves nothing. The prompt also
+   asks how the problem is reached; that answer is kept in the wording and
+   ignored. Because findings are renumbered after ranking (`inOrder`) and again
+   when carried into a re-review (`carry`), `harmPrompt` requires standalone
+   explanations without citing peer finding IDs, and `standaloneHarmWhy`
+   deterministically omits `harmWhy` whenever a standalone finding ID token
+   (`F1`, `f12`, `_F2_`, …) appears — on new runs, carried findings, and when
+   opening older saved reports (without rewriting files on disk). Tier,
+   severity, harm rating, ordering, claim, evidence, and carried identity stay
+   intact, and outputs render `Serious if left` cleanly without a dangling
+   colon when `harmWhy` is omitted. As in check and reading, a harm answer
+   about a finding another batch was asked about is ignored.
 10. **Settle:**
 
     | The check says | Goes to |
@@ -111,8 +121,20 @@ saved review looks only at what was edited since: see "Re-review".
     Order within a tier: under Ask first and Follow-ups, serious first; then
     what both reviewers found; then severity; then findings whose quoted code
     is really in the file. Findings are numbered F1, F2, … in that order.
-11. **Quotations are looked up** where the checker says they are, and the
-    report says when one was not found. That informs; it never moves a finding.
+11. **Quotations are looked up** where the checker says they are
+    (`Sources.verifyCitation`, preserving `Sources.hasQuote` semantics), and
+    the report records informational provenance (`quoteProvenance` for intent
+    quotations, `passageProvenance` for open-reading passages: `request`,
+    `base`, `base_removed`, `reviewed_only`, `diff_span`, `base_unavailable`,
+    `unavailable`, `unverified`). It accounts conservatively for removed lines,
+    whole-file renames (`git diff -M`), contiguous cross-file moves, oversized
+    files, combined diff spans, filenames starting with `request` (e.g.
+    `request-policy.md:1`), and unavailable base git data; never claims
+    authorship from a path comparison; and enforces a plain-file canonical
+    worktree boundary (never following external paths, `..` traversals, or
+    escaping file/directory symlinks). Provenance only informs the owner; it
+    never moves a finding or grants automatic Fix permission. Older saved
+    reports without provenance fields still render cleanly.
 
 ### Severity
 
@@ -491,6 +513,47 @@ decisions, or instructions to fixing agents.
   - `change-review.mjs second-opinion clear [--json]` — deletes the local
     shadow trial log.
 
+## Harm ranking replay
+
+Harm ranking runs after the reading stage and before settlement sorts and
+renumbers findings (`F1`, `F2`, …). Saved reports record private replay inputs
+so offline replay can evaluate the harm stage faithfully without altering
+public outputs:
+
+- **Exact replay (`exact`):** New saved reports record `harmStage` on disk
+  (`<id>.json`) with only lightweight identifiers and flags — each weighed
+  finding's pre-sort `inputKey`, final post-sort `findingId` (mapped through
+  `settleTracking` and re-review `inOrderTracking`), 0-based `batch` index,
+  whether the original run applied an answer (`answered`), `batchSize`, and any
+  `failedBatches`. No finding prose, quotes, or source text are duplicated.
+  Public outputs omit `harmStage`: `reportJson(report, false)` and
+  `reportJson(report, true)` both strip `harmStage`, and Markdown/plain-text
+  reports ignore it.
+- **Legacy reconstruction (`reconstructed`):** Older reports without
+  `harmStage` are reconstructed by `harmPlan` / `toWeigh` from final tier and
+  check evidence without selecting on `harm` or `harmWhy`:
+  - keeps `check.reading` so open-reading Ask findings are recovered;
+  - recovers location-based Ask findings (`tier === "ask"` where `placed(check)`
+    is `"fix"` because `mayBeFollowUp` disagreed with the checker before
+    settlement cleared `withheldAs`), Follow-ups (`tier === "follow_up"`), and
+    non-carried `already_decided` Follow-ups;
+  - excludes `tier === "fix"`, other `withheld` reasons, unchecked findings,
+    and carried findings from earlier rounds;
+  - enforces production caps (`MAX_FOLLOW_UPS_CHECKED` for location-based Asks
+    and `MAX_WEIGHED = MAX_CHECKED + MAX_FOLLOW_UPS_CHECKED` total).
+- **Mapping and mismatch detection:** `harmPrompts` and `mapHarmRuns` preserve
+  exact pre-sort keys, order, and batching and map answers back to final
+  `findingId`s without colliding when pre-sort and final IDs overlap.
+  `harmPlan`, `validateHarmSaved`, `validateStagePlaced`, and
+  `compareStageRuns` flag missing/extra findings, replay mode mismatches
+  (`exact` vs `reconstructed`), stage mismatches, batch count/key/mapping
+  divergences, and invalid metadata instead of silently scoring incomplete
+  intersections.
+- **Remaining fidelity limitations:** Older reports without `harmStage` cannot
+  recover original pre-sort keys, pre-sort ordering, original batch boundaries
+  across >8 weighed findings, or whether `harm: "unrated"` came from a failed
+  or omitted answer vs an explicit `unrated` reply.
+
 ## Different from Tempest
 
 - A command line run by the invoking agent, not two MCP tools; the agent runs
@@ -506,7 +569,17 @@ decisions, or instructions to fixing agents.
 - No architecture policy: Tempest also reviews a change against its own
   architecture rules (`tempest arch`), which this skill does not have. So a
   re-review here has no architecture findings to match to the earlier ones,
-  as Tempest's does by title and file.
+  as Tempest's does by title and file, and there is no `architecture::verified`
+  / `provenance_for_verified` citation path for architecture-specific short or
+  spaced doc citations.
+- No Rust `stage_eval` harness, private eval datasets, or desktop IDE/MCP UI:
+  Tempest ships a Rust `stage_eval` CLI harness (`crates/tempest-core/examples/stage_eval.rs`)
+  for live/offline stage scoring against private labeled datasets and renders
+  reports in its desktop session panel (`tempest-panels`). Accelerate keeps the
+  same private `harmStage` on-disk schema, public-output redaction, and exported
+  JS replay/validation/comparison helpers (`harmPlan`, `harmPrompts`,
+  `mapHarmRuns`, `validateHarmSaved`, `validateStagePlaced`, `compareStageRuns`)
+  for offline verification without adding a separate IDE or Rust harness.
 - Re-review: the earlier review is looked for in the folder the new report is
   saved to (the worktree's own `.change-review/`, or `--out`) and must name
   this worktree, where Tempest looks in its data folder, which holds every
