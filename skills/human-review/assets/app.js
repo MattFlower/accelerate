@@ -1,13 +1,19 @@
 /* human-review renderer. Reads the inlined #hr-data payload and builds the page. */
 (() => {
   "use strict";
+  if (window.__hrStarted) return;
+  window.__hrStarted = true;
 
+  let framed;
+  try { framed = window.self !== window.top } catch { framed = true }
+  const summary = document.getElementById("hr-static");
   const root = document.getElementById("app");
   let DATA;
   try {
     DATA = JSON.parse(document.getElementById("hr-data").textContent);
   } catch (e) {
     root.innerHTML = `<pre class="err">Could not read the embedded review data: ${String(e)}</pre>`;
+    if (summary) summary.hidden = true;
     return;
   }
   const { recap, diff, contents = {}, assets = {}, meta = {} } = DATA;
@@ -3253,7 +3259,9 @@ ul, ol { margin: 0; padding-left: 18px; }
       ta.select();
       const ok = document.execCommand("copy");
       ta.remove();
-      toast(ok ? "Copied. Paste it into your agent session." : "Copy failed. Use the download button instead.");
+      toast(ok ? "Copied. Paste it into your agent session." : framed
+        ? "Copy failed. Open review.html on its own to copy or download your feedback."
+        : "Copy failed. Use the download button instead.");
     }
   }
   function downloadFeedback() {
@@ -3261,6 +3269,7 @@ ul, ol { margin: 0; padding-left: 18px; }
     const a = h("a", { href: URL.createObjectURL(blob), download: "review-feedback.md" });
     document.body.append(a);
     a.click();
+    if (framed) toast("If nothing downloaded, this embedded view blocks downloads. Use Copy, or open review.html on its own.");
     setTimeout(() => (URL.revokeObjectURL(a.href), a.remove()), 1000);
   }
 
@@ -3341,4 +3350,5 @@ ul, ol { margin: 0; padding-left: 18px; }
     console.error(e);
     root.innerHTML = `<pre class="err">The review could not be rendered:\n${esc(e.stack || e)}</pre>`;
   }
+  if (summary) summary.hidden = true;
 })();

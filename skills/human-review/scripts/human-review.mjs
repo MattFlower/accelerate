@@ -2371,17 +2371,31 @@ function build(opts) {
   if (needs.mermaid) vendor.push(read("vendor/mermaid.min.js"));
 
   const title = String(recap.title || "Review").replace(/`/g, "").replace(/[<>&]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" })[c]);
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  const fileList = diff.files.map((f) => {
+    const review = recap.files?.[f.path]?.review;
+    return `<li><code>${esc(f.path)}</code>${review ? ` (${esc(review)})` : ""} +${esc(f.additions)}/−${esc(f.deletions)}</li>`;
+  }).join("\n");
+  const summary = `<div id="hr-static">
+<h1>${esc(recap.title || "Review")}</h1>
+${recap.brief ? `<p>${esc(recap.brief)}</p>` : ""}
+${recap.risk?.level ? `<p>Risk: ${esc(recap.risk.level)}</p>` : ""}
+<h2>Changed files</h2>
+<ul>${fileList}</ul>
+<p>This is a plain summary. The interactive review needs JavaScript; if it doesn&#39;t appear, open review.html on its own in a browser.</p>
+</div>`;
   // Single pass: substituted content (which may itself mention a placeholder,
   // e.g. when reviewing this skill) is never scanned again.
   const fills = {
     "%TITLE%": () => title,
+    "%STATIC%": () => summary,
     "/*%FONT_FACE%*/": () => (needs.rough ? `@font-face{font-family:"HR Sketch";src:url(data:font/woff2;base64,${font}) format("woff2");font-display:block}` : ""),
     "/*%CSS%*/": () => read("app.css"),
     "%DATA%": () => JSON.stringify(data).replace(/</g, "\\u003c"),
     "/*%VENDOR%*/": () => vendor.map(scriptSafe).join("\n;\n"),
     "/*%APP%*/": () => scriptSafe(read("app.js")),
   };
-  const html = read("template.html").replace(/%TITLE%|%DATA%|\/\*%(?:FONT_FACE|CSS|VENDOR|APP)%\*\//g, (m) => fills[m]());
+  const html = read("template.html").replace(/%TITLE%|%STATIC%|%DATA%|\/\*%(?:FONT_FACE|CSS|VENDOR|APP)%\*\//g, (m) => fills[m]());
 
   const outFile = path.resolve(opts.out || path.join(dir, "review.html"));
   fs.writeFileSync(outFile, html);
