@@ -61,6 +61,17 @@ function fixture(t) {
   };
 }
 
+test('metrics report defect trials with no blocking finding even with an empty judge cache', t => {
+  const { cache } = fixture(t);
+  const rows = [
+    trial(1, 'major'), trial(2, 'minor'), trial(3),
+    { ...trial(4), status: 'error', findings: null },
+    { ...trial(5), caseId: 'clean' },
+  ];
+  const report = metricsReport(rows, [item, { id: 'clean', kind: 'clean' }], judges, cache);
+  assert.deepEqual(report.defectSilent, { numerator: 2, denominator: 3, rate: 2 / 3, ci: wilson(2, 3) });
+});
+
 test('metrics count distinct missing and stale versions without changing recall or counting the secondary report', t => {
   const { cache, put } = fixture(t);
   const row = trial(1, 'major');

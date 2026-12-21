@@ -268,6 +268,13 @@ and they never count as passes. This matches `falseBlock` in limitless
 to compute the clean rate. Compare aggregate metrics across separately selected
 trial directories.
 
+The report-only `defectSilent` metric measures the share of successful defect
+trials with no blocking finding, including trials with only minor findings,
+without using judge output. An always-silent reviewer scores zero recall,
+but this rate helps distinguish silence from misses that flag the wrong issue
+or severity (RSI-Audit, arXiv 2612.22670, found that auditors answered “none”
+on 25–95% of runs even though most cases had a defect).
+
 ```sh
 node evals/quality-review/validation-sample.mjs \
   --trials /path/to/trials --judge codex:MODEL:high --judge claude:MODEL:high \

@@ -181,10 +181,12 @@ export function cleanMetrics(trials, cases) {
 export function metricsReport(trials, cases, judges, cacheDir, secrets = []) {
   const ok = trials.filter(t => t.status === 'ok');
   const clean = cleanMetrics(trials, cases);
+  const okDefects = ok.filter(t => cases.some(c => c.id === t.caseId && c.kind !== 'clean'));
+  const defectSilent = rate(okDefects.filter(t => !t.findings.some(isBlocking)).length, okDefects.length);
   const defect = trials.filter(t => t.status !== 'ok' && cases.some(c => c.id === t.caseId && c.kind !== 'clean')).length;
   const mismatches = new Set();
   const metrics = judgedMetrics(trials, cases, judges, cacheDir, secrets, mismatches);
-  return { ...metrics, clean, judgePromptVersion: JUDGE_PROMPT_VERSION, judgeVersionMismatches: mismatches.size,
+  return { ...metrics, clean, defectSilent, judgePromptVersion: JUDGE_PROMPT_VERSION, judgeVersionMismatches: mismatches.size,
     failedTrials: { defect, clean: clean.errors },
     withoutReview224: judgedMetrics(trials.filter(t => t.caseId !== 'review-224'), cases, judges, cacheDir, secrets),
     findingsPerTrial: { trials: ok.length, all: ok.length ? ok.reduce((n, t) => n + t.findings.length, 0) / ok.length : null,
