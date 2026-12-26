@@ -23,7 +23,7 @@
 // Runs under Bun or Node 18+, with no dependencies.
 //
 //   change-review.mjs review [--base <ref>] [--request <text> | --request-file <path>|-]
-//                            [--agent claude|codex]... [--full] [--all] [--json] [--out <dir>]
+//                            [--agent claude|codex|vibe]... [--full] [--all] [--json] [--out <dir>]
 //   change-review.mjs show [<id>] [--all] [--json] [--out <dir>]
 //   change-review.mjs follow-up <id> <follow-up> [session|ticket|here|discard|undo] [<reference>]
 //                               [--json] [--out <dir>]
@@ -603,14 +603,54 @@ export function makeScope(parts) {
       }
       return blocks;
     },
-    /** Non-removed (`context` or `added`) diff rows for `path`, if present. */
-    presentDiffText(path) {
-      const file = parts.files.find((f) => f.path === path);
-      if (!file) return null;
-      const rows = file.rows
-        .filter((row) => row.kind !== "removed" && row.kind !== "gap")
-        .map((row) => row.text);
-      return rows.length > 0 ? rows.join("\n") : null;
+    /** Whether `path` is a deleted text file of the change: its diff is then all of it. */
+    isDeletedTextFile(path) {
+      return parts.files.some((file) => file.path === path && file.status === "deleted" && !file.binary);
+    },
+    /**
+     * The rows the diff shows for `path`, hunk by hunk, so that text on either
+     * side of a gap between hunks is never read as one passage. `combined` is
+     * every row; `baseSide` the rows as they were and `reviewedSide` as they
+     * are, each only when the hunk also has rows of the other side (otherwise
+     * `combined` is that side already).
+     */
+    hunkBlocks(path) {
+      const file = parts.files.find((f) => f.path === path && !f.binary);
+      if (!file) return [];
+      const hunks = [];
+      let rows = [];
+      const flush = () => {
+        if (rows.length === 0) return;
+        const side = (without) =>
+          rows
+            .filter((row) => row.kind !== without)
+            .map((row) => row.text)
+            .join("\n");
+        const hasRemoved = rows.some((row) => row.kind === "removed");
+        const hasAdded = rows.some((row) => row.kind === "added");
+        const kept = rows.some((row) => row.kind === "context");
+        hunks.push({
+          combined: side(null),
+          baseSide: hasAdded && (hasRemoved || kept) ? side("added") : null,
+          reviewedSide: hasRemoved && (hasAdded || kept) ? side("removed") : null,
+          hasRemoved,
+          hasAdded,
+        });
+        rows = [];
+      };
+      for (const row of file.rows) {
+        if (row.kind !== "gap") rows.push(row);
+        // A hunk's header, and not git's "\ No newline at end of file".
+        else if (!row.text.startsWith("\\")) flush();
+      }
+      flush();
+      return hunks;
+    },
+    /** The rows of `path` as they are now (`context` and `added`), hunk by hunk. */
+    presentDiffBlocks(path) {
+      return this.hunkBlocks(path)
+        .map((hunk) => (hunk.hasRemoved ? hunk.reviewedSide : hunk.combined))
+        .filter((block) => block !== null && block !== "");
     },
   };
 }
@@ -1712,19 +1752,34 @@ export const CITATION_PROVENANCES = [
 
 /**
  * Whether `source` labels the review request rather than a file path whose
- * name happens to begin with `request` (such as `request-policy.md:1`).
+ * name happens to begin with `request` (such as `request-policy.md:1`). Bare
+ * `request` and labels that open with it (`request (paragraph 2)`,
+ * `request: ...`, `request, ...`) always mean the request, and a miss there
+ * never falls back to a file: a root file named `request` is cited as
+ * `./request:12`.
  */
 export function isRequestSource(source) {
-  const lower = trim(String(source ?? "")).toLowerCase();
+  const label = trim(String(source ?? "")).replace(/^`+/, "").replace(/`+$/, "");
+  const lower = trim(label).toLowerCase();
   if (lower === "request") return true;
   if (!lower.startsWith("request")) return false;
-  const rest = lower.slice("request".length);
-  if (rest.length === 0) return false;
-  const first = rest[0];
+  const first = lower["request".length];
   return WS_START.test(first) || first === "(" || first === ":" || first === ",";
 }
 
+/** Whether any part of `path` is `.git`, in any case: macOS volumes ignore it. */
+function hasGitMetadataComponent(path) {
+  return path.split(/[\\/]/).some((part) => part.toLowerCase() === ".git");
+}
+
+/**
+ * `rel` as it is on disk: `present` with its `text`, `missing`, `unavailable`
+ * (a file of the worktree that could not be read whole: too large, not UTF-8,
+ * unreadable), or `refused` (not a plain file, out of the worktree, or git's
+ * own).
+ */
 function readWorktreeFile(worktree, worktreeRoot, rel) {
+  if (hasGitMetadataComponent(rel)) return { kind: "refused" };
   const onDisk = join(worktree, rel);
   // A plain file only: a link could lead out of the worktree, and a
   // pipe would never finish being read.
@@ -1734,7 +1789,7 @@ function readWorktreeFile(worktree, worktreeRoot, rel) {
   } catch (error) {
     return error?.code === "ENOENT" ? { kind: "missing" } : { kind: "unavailable" };
   }
-  if (!meta.isFile() || meta.size > MAX_FILE_BYTES) return { kind: "unavailable" };
+  if (!meta.isFile()) return { kind: "refused" };
   if (worktreeRoot === null) return { kind: "unavailable" };
   let real;
   try {
@@ -1743,7 +1798,9 @@ function readWorktreeFile(worktree, worktreeRoot, rel) {
     return { kind: "unavailable" };
   }
   const rootPrefix = worktreeRoot.endsWith(sep) ? worktreeRoot : `${worktreeRoot}${sep}`;
-  if (real !== worktreeRoot && !real.startsWith(rootPrefix)) return { kind: "unavailable" };
+  if (!real.startsWith(rootPrefix)) return { kind: "refused" };
+  if (hasGitMetadataComponent(real.slice(rootPrefix.length))) return { kind: "refused" };
+  if (meta.size > MAX_FILE_BYTES) return { kind: "unavailable" };
   try {
     const bytes = readFileSync(real);
     return { kind: "present", text: normalizeWs(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) };
@@ -1758,7 +1815,7 @@ function readBaseBlob(worktree, base, rel) {
     rev === "" ||
     rev.startsWith("-") ||
     !/^[0-9a-fA-F]+$/.test(rev) ||
-    rel.split("/").some((part) => part === ".git")
+    hasGitMetadataComponent(rel)
   ) {
     return { kind: "unavailable" };
   }
@@ -1807,14 +1864,14 @@ export class Sources {
       }
     })();
     this.worktreeFiles = new Map();
-    this.files = new Map();
+    this.fileSearches = new Map();
     this.baseFiles = new Map();
     this.rules = scope.rules.map(([, text]) => normalizeWs(text)).join(" ");
   }
 
   /**
    * `path` as a plain file on disk in the worktree (without diff rows),
-   * whitespace made uniform, distinguishing missing files from unreadable ones.
+   * whitespace made uniform, distinguishing missing, unreadable and refused paths.
    */
   worktreeFile(path) {
     if (!this.worktreeFiles.has(path)) {
@@ -1823,19 +1880,48 @@ export class Sources {
     return this.worktreeFiles.get(path);
   }
 
-  /** `path` as it is now and every line the diff shows for it, whitespace made uniform. */
-  text(path) {
-    if (!this.files.has(path)) {
-      const wf = this.worktreeFile(path);
-      let text = wf.kind === "present" ? wf.text : null;
-      const file = this.scope.files.find((f) => f.path === path);
-      if (file) {
-        const rows = normalizeWs(file.rows.map((row) => row.text).join("\n"));
-        text = text === null ? rows : `${text} ${rows}`;
-      }
-      this.files.set(path, text);
+  /**
+   * What a quotation or quoted code of `path` is looked for in. Each version
+   * of the file, and each hunk of its diff, is searched on its own, so that no
+   * match is put together from two versions or from either side of a gap.
+   */
+  fileSearch(path) {
+    let search = this.fileSearches.get(path);
+    if (search !== undefined) return search;
+    const file = this.worktreeFile(path);
+    search = {
+      // Whether all of the file was seen, so that a miss means the quotation
+      // is not in it. All of a deleted text file is in its diff.
+      complete: file.kind === "present" || (file.kind === "missing" && this.scope.isDeletedTextFile(path)),
+      // The file as it is, and each hunk as it was and as it is.
+      versions: [],
+      // Each hunk that both removed and added lines, with all its rows: only
+      // for a quotation in one piece (`diff_span`), since pieces around an
+      // ellipsis could be found in incompatible versions.
+      combinedHunks: [],
+      // The file and the hunks with their comment marks, for quoted code.
+      evidence: [],
+    };
+    const add = (list, text) => {
+      if (text !== "") list.push(text);
+    };
+    if (file.kind === "present") {
+      search.evidence.push(file.text);
+      search.versions.push(withoutCommentMarks(file.text));
     }
-    return this.files.get(path);
+    for (const hunk of file.kind === "refused" ? [] : this.scope.hunkBlocks(path)) {
+      add(search.evidence, normalizeWs(hunk.combined));
+      if (hunk.baseSide !== null) add(search.versions, withoutCommentMarks(hunk.baseSide));
+      if (hunk.reviewedSide !== null) add(search.versions, withoutCommentMarks(hunk.reviewedSide));
+      add(hunk.hasRemoved && hunk.hasAdded ? search.combinedHunks : search.versions, withoutCommentMarks(hunk.combined));
+    }
+    this.fileSearches.set(path, search);
+    return search;
+  }
+
+  /** Whether the code a finding quotes is in `path`. */
+  hasEvidence(path, evidence) {
+    return quotedCodeIsThere(evidence, this.fileSearch(path).evidence);
   }
 
   baseMatch(path, quote, minChars, useGit) {
@@ -1858,16 +1944,16 @@ export class Sources {
   }
 
   reviewedMatch(rel, quote, minChars) {
-    const wf = this.worktreeFile(rel);
-    if (wf.kind === "present") {
-      return quoteMatches(quote, withoutCommentMarks(wf.text), minChars) ? "matched" : "not_matched";
-    }
-    if (wf.kind === "missing") return "not_matched";
-    const present = this.scope.presentDiffText(rel);
-    if (present !== null && quoteMatches(quote, withoutCommentMarks(normalizeWs(present)), minChars)) {
+    const file = this.worktreeFile(rel);
+    if (file.kind === "missing") return "not_matched";
+    if (file.kind === "refused") return "unavailable";
+    if (file.kind === "present" && quoteMatches(quote, withoutCommentMarks(file.text), minChars)) return "matched";
+    // Also what the diff showed of it: the file may have been edited since,
+    // or be too large to read.
+    if (this.scope.presentDiffBlocks(rel).some((block) => quoteMatches(quote, withoutCommentMarks(block), minChars))) {
       return "matched";
     }
-    return "unavailable";
+    return file.kind === "present" ? "not_matched" : "unavailable";
   }
 
   classifyFileProvenance(rel, quote, minChars, useGit) {
@@ -1895,45 +1981,184 @@ export class Sources {
   }
 
   /**
+   * Look `quote` up where `source` says: `{ found, request }` or
+   * `{ found, rel }` when it is there, else `{ found: false, complete }`,
+   * `complete` saying whether all of the source was seen.
+   */
+  checkQuote(source, quote, request) {
+    const where = trim(String(source ?? ""));
+    if (where === "") return { found: false, complete: false };
+    if (isRequestSource(where)) {
+      if (typeof request !== "string" || trim(request) === "") return { found: false, complete: false };
+      return quoteIsIn(quote, withoutCommentMarks(request))
+        ? { found: true, request: true }
+        : { found: false, complete: true };
+    }
+    const rel = relativePath(this.scope.worktree, extractSourcePath(where));
+    if (rel === null) return { found: false, complete: false };
+    const search = this.fileSearch(rel);
+    const pieces = quotePieces(quote, MIN_QUOTE_CHARS);
+    const isIn = (haystack) => piecesAreIn(pieces, haystack, MIN_QUOTE_CHARS);
+    const found =
+      pieces !== null && (search.versions.some(isIn) || (pieces.length === 1 && search.combinedHunks.some(isIn)));
+    return found ? { found: true, rel } : { found: false, complete: search.complete };
+  }
+
+  /**
    * Whether `quote` is written where `source` says: a file of the worktree
-   * (`src/a.rs:12`), or the request. An ellipsis stands for words left out.
+   * (`src/a.rs:12`), or the request (`request`; see `isRequestSource`).
+   * Neither is searched for the other. An ellipsis stands for words left out:
+   * every piece around it must be there, in order.
    */
   hasQuote(source, quote, request) {
-    const where = trim(String(source ?? ""));
-    let haystack = null;
-    if (isRequestSource(where)) {
-      haystack = request === undefined || request === null ? null : withoutCommentMarks(request);
-    } else {
-      const path = extractSourcePath(where);
-      const rel = relativePath(this.scope.worktree, path);
-      const text = rel === null ? null : this.text(rel);
-      haystack = text === null ? null : withoutCommentMarks(text);
-    }
-    return haystack !== null && quoteIsIn(quote, haystack);
+    return this.checkQuote(source, quote, request).found;
   }
 
   /**
    * Verify `quote` at `source` with the exact same semantics as `hasQuote`,
-   * and classify informational provenance for the owner.
+   * and classify informational provenance for the owner. A miss where only
+   * part of the source could be seen (a file too large to read, of which the
+   * diff shows some) is `unavailable`, not `unverified`.
    */
   verifyCitation(source, quote, request, { useGit = true } = {}) {
-    const where = trim(String(source ?? ""));
-    if (where === "") return { found: false, provenance: "unavailable" };
-    if (isRequestSource(where)) {
-      const req = typeof request === "string" && trim(request) !== "" ? request : null;
-      if (req === null) return { found: false, provenance: "unavailable" };
-      const found = quoteIsIn(quote, withoutCommentMarks(req));
-      return { found, provenance: found ? "request" : "unverified" };
-    }
-    const path = extractSourcePath(where);
-    const rel = relativePath(this.scope.worktree, path);
-    if (rel === null) return { found: false, provenance: "unavailable" };
-    const text = this.text(rel);
-    if (text === null) return { found: false, provenance: "unavailable" };
-    if (!quoteIsIn(quote, withoutCommentMarks(text))) return { found: false, provenance: "unverified" };
-    const provenance = this.classifyFileProvenance(rel, quote, MIN_QUOTE_CHARS, useGit);
-    return { found: true, provenance };
+    const looked = this.checkQuote(source, quote, request);
+    if (!looked.found) return { found: false, provenance: looked.complete ? "unverified" : "unavailable" };
+    if (looked.request) return { found: true, provenance: "request" };
+    return { found: true, provenance: this.classifyFileProvenance(looked.rel, quote, MIN_QUOTE_CHARS, useGit) };
   }
+}
+
+/**
+ * Letters and digits of scripts that put spaces between words. Thai, Lao,
+ * Myanmar, Khmer, kana and Han do not, so there a letter beside a piece says
+ * nothing about where a word ends.
+ */
+const SPACED_WORD_CHAR =
+  /(?![\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9f\u{20000}-\u{3ffff}])[\p{Alphabetic}\p{N}]/u;
+
+/** Whether a grapheme is part of a word. A keycap (`1️⃣`) is a list marker, not a digit. */
+function isWordGrapheme(grapheme) {
+  return !grapheme.includes("\u20e3") && SPACED_WORD_CHAR.test(grapheme);
+}
+
+let graphemeSegmenter = null;
+
+/** The graphemes of `text` around a place in it. Read only where it is not plain ASCII. */
+class Graphemes {
+  constructor(text) {
+    this.text = text;
+    this.segments = null;
+  }
+
+  containing(at) {
+    if (this.segments === null) {
+      graphemeSegmenter ??= new Intl.Segmenter("en", { granularity: "grapheme" });
+      this.segments = graphemeSegmenter.segment(this.text);
+    }
+    return this.segments.containing(at);
+  }
+
+  /** Whether the characters on both sides of `at` are ASCII, or there is none. */
+  isPlainAt(at) {
+    return !(this.text.charCodeAt(at - 1) > 127) && !(this.text.charCodeAt(at) > 127);
+  }
+
+  /** Whether `at` falls inside a grapheme: before a combining mark, or within an emoji sequence. */
+  isSplitAt(at) {
+    if (at === 0 || at === this.text.length || this.isPlainAt(at)) return false;
+    return this.containing(at).index !== at;
+  }
+
+  /** The grapheme that ends at `end`, or `""` at the start of the text. */
+  before(end) {
+    if (end === 0) return "";
+    if (this.isPlainAt(end - 1)) return this.text[end - 1];
+    const { segment, index } = this.containing(end - 1);
+    return segment.slice(0, end - index);
+  }
+
+  /** The grapheme that starts at `start`, or `""` at the end of the text. */
+  after(start) {
+    if (start === this.text.length) return "";
+    if (this.isPlainAt(start + 1)) return this.text[start];
+    const { segment, index } = this.containing(start);
+    return segment.slice(start - index);
+  }
+}
+
+/** Whether a word that starts at `start` starts there, and is not the end of a longer one. */
+function isLeftBoundary(graphemes, start, startsWord) {
+  if (graphemes.isSplitAt(start)) return false;
+  if (!startsWord) return true;
+  const previous = graphemes.before(start);
+  if (isWordGrapheme(previous)) return false;
+  if (previous !== "_") return true;
+  // Emphasis (`_not_`, `__not__`), unless it is part of a name (`foo_not`).
+  let at = start;
+  while (at > 0 && graphemes.text[at - 1] === "_") at -= 1;
+  return !isWordGrapheme(graphemes.before(at));
+}
+
+/** Whether a word that ends at `end` ends there. */
+function isRightBoundary(graphemes, end, endsWord) {
+  if (graphemes.isSplitAt(end)) return false;
+  if (!endsWord) return true;
+  const next = graphemes.after(end);
+  if (isWordGrapheme(next)) return false;
+  if (next !== "_") return true;
+  let at = end;
+  while (at < graphemes.text.length && graphemes.text[at] === "_") at += 1;
+  return !isWordGrapheme(graphemes.after(at));
+}
+
+/**
+ * Where the first `piece` at or after `from` ends, or -1. With `wholeWords`,
+ * one that is part of a longer word (`not` in `nothing`) does not count.
+ */
+function findPiece(graphemes, piece, from, wholeWords) {
+  const { text } = graphemes;
+  if (!wholeWords) {
+    const at = text.indexOf(piece, from);
+    return at < 0 ? -1 : at + piece.length;
+  }
+  const own = new Graphemes(piece);
+  const startsWord = isWordGrapheme(own.after(0));
+  const endsWord = isWordGrapheme(own.before(piece.length));
+  let at = text.indexOf(piece, from);
+  while (at >= 0) {
+    const end = at + piece.length;
+    if (isLeftBoundary(graphemes, at, startsWord) && isRightBoundary(graphemes, end, endsWord)) return end;
+    at = text.indexOf(piece, at + (text.codePointAt(at) > 0xffff ? 2 : 1));
+  }
+  return -1;
+}
+
+/**
+ * The pieces of a quotation around its ellipses, or `null` when none of them
+ * says enough to be looked for.
+ */
+function quotePieces(quote, minChars) {
+  const pieces = withoutCommentMarks(stripQuoteMarks(quote))
+    .replaceAll("…", "...")
+    .split("...")
+    .map(trim)
+    .filter((piece) => piece !== "");
+  return pieces.some((piece) => charCount(piece) >= minChars) ? pieces : null;
+}
+
+/**
+ * Whether every piece is in `haystack`, in order and without overlap. A short
+ * one (`Never`, `not`) must be there as a word of its own: leaving it unlooked
+ * for would let a quotation stand on text that says the opposite.
+ */
+function piecesAreIn(pieces, haystack, minChars) {
+  const graphemes = new Graphemes(haystack);
+  let from = 0;
+  for (const piece of pieces) {
+    from = findPiece(graphemes, piece, from, charCount(piece) < minChars);
+    if (from < 0) return false;
+  }
+  return true;
 }
 
 /**
@@ -1945,12 +2170,8 @@ function quoteIsIn(quote, haystack) {
 }
 
 function quoteMatches(quote, haystack, minChars) {
-  const cleaned = withoutCommentMarks(stripQuoteMarks(quote)).replaceAll("…", "...");
-  const pieces = cleaned
-    .split("...")
-    .map(trim)
-    .filter((piece) => piece !== "" && charCount(piece) >= minChars);
-  return pieces.length > 0 && pieces.every((piece) => haystack.includes(piece));
+  const pieces = quotePieces(quote, minChars);
+  return pieces !== null && piecesAreIn(pieces, haystack, minChars);
 }
 
 /** Whether `quote` is written in `text`, a file's contents. */
@@ -1966,16 +2187,19 @@ function withoutDiffMargin(line) {
   return rest;
 }
 
-/** Whether the code a finding quotes is really in the file: at least one telling line, and half of them. */
-function quotedCodeIsThere(evidence, haystack) {
+/**
+ * Whether the code a finding quotes is really in the file: at least one
+ * telling line, and half of them, each in any one of `haystacks`.
+ */
+function quotedCodeIsThere(evidence, haystacks) {
   const lines = linesOf(evidence)
     .filter((line) => !trimStart(line).startsWith("```"))
     .map(normalizeWs)
     .filter((line) => charCount(line) >= MIN_EVIDENCE_CHARS);
   const found = lines.filter((line) => {
-    if (haystack.includes(line)) return true;
     const bare = normalizeWs(withoutDiffMargin(line));
-    return charCount(bare) >= MIN_EVIDENCE_CHARS && haystack.includes(bare);
+    const asked = charCount(bare) >= MIN_EVIDENCE_CHARS ? [line, bare] : [line];
+    return haystacks.some((haystack) => asked.some((text) => haystack.includes(text)));
   }).length;
   return found > 0 && found * 2 >= lines.length;
 }
@@ -2034,10 +2258,7 @@ export function assess(sources, raw, reviewer, hasRequest) {
     (cause !== null && scope.writes(cause, raw.causedByLine)) || (file !== null && scope.writes(file, raw.line));
   const grounded = [file, cause]
     .filter((path) => path !== null)
-    .some((path) => {
-      const text = sources.text(path);
-      return text !== null && quotedCodeIsThere(raw.evidence, text);
-    });
+    .some((path) => sources.hasEvidence(path, raw.evidence));
   // Reviewers are shown the rules as a quotation, and may copy its `>`.
   const rule = words(stripQuoteMarks(raw.rule))
     .filter((word) => word !== ">")
@@ -2668,7 +2889,18 @@ const AGENTS = {
     binary: "codex",
     args: ["exec", "--sandbox", "read-only", "--skip-git-repo-check", "-"],
   },
+  // Reads its prompt from standard input when `-p` is given none. Held to
+  // reading files: no shell, so no git and no search either, which is why it
+  // reviews only when named.
+  vibe: {
+    name: "Mistral Vibe",
+    binary: "vibe",
+    args: ["--enabled-tools", "read_file", "-p", "--output", "text"],
+    onlyWhenNamed: true,
+  },
 };
+/** Other names `--agent` takes for one. */
+const AGENT_ALIASES = { "mistral-vibe": "vibe", mistral_vibe: "vibe", mistralvibe: "vibe", mistral: "vibe" };
 
 /**
  * The model and effort each step runs with, as measured (references/design.md,
@@ -2692,12 +2924,14 @@ export const STAGES = {
  */
 const CODEX = ["gpt-6.2-astra", "medium"];
 
-/** The model and effort `agent` runs `stage` with. */
+/** The model and effort `agent` runs `stage` with; `null` for the agent's own default. */
 export function runSettings(agent, stage) {
   if (agent === "claude") {
     const [model, effort] = STAGES[stage].claude;
     return { model, effort };
   }
+  // Not measured, so nothing is pinned.
+  if (agent === "vibe") return { model: null, effort: null };
   const [model, effort] = CODEX;
   return { model, effort };
 }
@@ -2711,6 +2945,7 @@ export function agentArgs(agent, stage) {
     args.push("--effort", effort);
     return args;
   }
+  if (agent === "vibe") return args;
   // Before the closing `-`, which says the prompt comes on standard input.
   const extra = [];
   if (model !== null) extra.push("-m", model);
@@ -2741,8 +2976,7 @@ export function secondOpinionArgs() {
 
 /** The model and effort a run was told to use, as a report records them. */
 function recorded(agent, stage) {
-  const { model, effort } = runSettings(agent, stage);
-  return model === null ? { effort } : { model, effort };
+  return Object.fromEntries(Object.entries(runSettings(agent, stage)).filter(([, value]) => value !== null));
 }
 /** Environment variables that would make a nested agent think it runs inside another's session. */
 const STRIPPED_ENV = ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"];
@@ -2764,9 +2998,11 @@ export function findOnPath(name, searchPath = process.env.PATH ?? "") {
   return null;
 }
 
-/** The agents installed here, in preference order. */
+/** The agents installed here that review without being named, in preference order. */
 function installedAgents() {
-  return Object.keys(AGENTS).filter((agent) => findOnPath(AGENTS[agent].binary) !== null);
+  return Object.keys(AGENTS).filter(
+    (agent) => !AGENTS[agent].onlyWhenNamed && findOnPath(AGENTS[agent].binary) !== null,
+  );
 }
 
 /** Child process groups still running, ended if this process is stopped. */
@@ -2785,9 +3021,15 @@ function killGroup(child) {
   }
 }
 
-function tailChars(text, max) {
+/**
+ * The start and the end of a long text: a command line names an unknown flag
+ * first, before its usage, and sums up last.
+ */
+function headAndTailChars(text, max) {
   const chars = Array.from(text);
-  return chars.length <= max ? text : chars.slice(chars.length - max).join("");
+  if (chars.length <= max) return text;
+  const head = Math.floor(max / 2);
+  return `${chars.slice(0, head).join("")}\n…\n${chars.slice(chars.length - (max - head)).join("")}`;
 }
 
 /**
@@ -2849,7 +3091,7 @@ function runAgentWithArgs(agent, cwd, prompt, timeoutMs, args) {
             return;
           }
         }
-        const said = tailChars(trim(trim(stderr) === "" ? stdout : stderr), 600);
+        const said = headAndTailChars(trim(trim(stderr) === "" ? stdout : stderr), 600);
         const how = code === null ? `a signal${signal ? ` (${signal})` : ""}` : `code ${code}`;
         reject(new Error(said === "" ? `${name} exited with ${how}.` : `${name} exited with ${how}: ${said}`));
         return;
@@ -2899,7 +3141,11 @@ function chunks(list, size) {
  */
 function chooseReviewers(named) {
   const pool = named.length > 0 ? named : installedAgents();
-  if (pool.length === 0) throw new Error("No agent to review with: Claude or Codex must be installed.");
+  if (pool.length === 0) {
+    throw new Error(
+      "No agent to review with: Claude or Codex must be installed. (Mistral Vibe reviews only when named with --agent vibe.)",
+    );
+  }
   return pool.length === 1 ? [pool[0], pool[0]] : [pool[0], pool[1]];
 }
 
@@ -4252,6 +4498,103 @@ function savedExpectedIds(saved) {
   return [];
 }
 
+function listOf(value) {
+  return Array.isArray(value) ? value : [];
+}
+
+/** The ids given more than once, each named once, in the order they repeat. */
+function duplicatesIn(ids) {
+  const seen = new Set();
+  const repeated = new Set();
+  for (const id of ids) {
+    if (seen.has(id)) repeated.add(id);
+    seen.add(id);
+  }
+  return [...repeated];
+}
+
+/** Those of `ids`, each once and in order, that `others` does not have. */
+function idsNotIn(ids, others) {
+  const known = new Set(others);
+  return [...new Set(ids)].sort(compareText).filter((id) => !known.has(id));
+}
+
+/** Say how `actual` differs from the `expected` ids, each of which it should have once, in order. */
+function validateSequence(prefix, label, actual, expected, mismatches) {
+  const before = mismatches.length;
+  const duplicates = duplicatesIn(actual);
+  const missing = idsNotIn(expected, actual);
+  const extra = idsNotIn(actual, expected);
+  if (duplicates.length > 0) mismatches.push(`${prefix}${label} contain duplicate finding(s): ${duplicates.join(", ")}`);
+  if (missing.length > 0) {
+    mismatches.push(`${prefix}${label} are missing ${missing.length} expected finding(s): ${missing.join(", ")}`);
+  }
+  if (extra.length > 0) {
+    mismatches.push(`${prefix}${label} contain ${extra.length} unexpected finding(s): ${extra.join(", ")}`);
+  }
+  if (mismatches.length === before && !arraysEqual(actual, expected)) {
+    mismatches.push(
+      `${prefix}${label} order (${JSON.stringify(actual)}) differs from expected (${JSON.stringify(expected)})`,
+    );
+  }
+}
+
+/**
+ * What a saved run's batches asked, end to end: the prompt keys (`asked`) and
+ * the final ids they stand for (`effective`, or `null` when a batch's do not
+ * line up). Says which batches asked nothing, and with `direct` (check and
+ * reading, whose keys are the final ids) which batches name others.
+ */
+function flattenBatches(prefix, runs, direct, mismatches) {
+  const asked = [];
+  let effective = [];
+  runs.forEach((run, batchIdx) => {
+    const keys = listOf(run?.asked);
+    if (keys.length === 0) mismatches.push(`${prefix}batch ${batchIdx} asked no findings`);
+    asked.push(...keys);
+    const ids = effectiveBatchFindingIds(run);
+    if (ids.error !== undefined) {
+      mismatches.push(`${prefix}batch ${batchIdx}: ${ids.error}`);
+      effective = null;
+      return;
+    }
+    if (direct && !arraysEqual(ids.ok, keys)) {
+      mismatches.push(
+        `${prefix}batch ${batchIdx} findingIds (${JSON.stringify(ids.ok)}) differ from asked keys (${JSON.stringify(keys)})`,
+      );
+    }
+    effective?.push(...ids.ok);
+  });
+  return { asked, effective };
+}
+
+/**
+ * Validate that check or reading batches ask about `expectedIds` once, in
+ * order, by their final ids. A batch that failed still asked: it is valid
+ * where its keys are, which tells a finding nobody answered for from one
+ * never asked about.
+ */
+function validateDirectBatches(prefix, expectedIds, runs, mismatches) {
+  const { asked, effective } = flattenBatches(prefix, runs, true, mismatches);
+  validateSequence(prefix, "batch asked keys", asked, expectedIds, mismatches);
+  if (effective !== null && !arraysEqual(effective, asked) && !arraysEqual(effective, expectedIds)) {
+    validateSequence(prefix, "batch effective findingIds", effective, expectedIds, mismatches);
+  }
+}
+
+/** A batch that failed answered for nothing, so nothing it asked about can have been placed. */
+function validateFailedBatches(prefix, saved, mismatches) {
+  listOf(saved?.runs).forEach((run, batchIdx) => {
+    if (run?.error === undefined || run?.error === null) return;
+    for (const id of effectiveBatchFindingIds(run).ok ?? []) {
+      const place = getMappedValue(saved.placed, id);
+      if (place !== undefined && place !== "unanswered") {
+        mismatches.push(`${prefix}failed batch ${batchIdx} has non-unanswered placement '${place}' for '${id}'`);
+      }
+    }
+  });
+}
+
 /** Validate a saved harm-stage replay against the report's `harmPlan`. */
 export function validateHarmSaved(plan, saved) {
   const mismatches = [];
@@ -4311,11 +4654,16 @@ export function validateHarmSaved(plan, saved) {
       }
     });
   }
+  validateFailedBatches(`${report}: `, saved, mismatches);
 
   return mismatches;
 }
 
-/** Validate that a saved non-harm stage run covers the exact expected finding ids. */
+/**
+ * Validate that a saved check or reading run covers the exact expected finding
+ * ids, both where it placed them and in what its batches asked, in order and
+ * with none left out, added, repeated or moved.
+ */
 export function validateStagePlaced(expectedStage, expectedIds, saved) {
   const mismatches = [];
   const report = saved.report ?? "";
@@ -4325,6 +4673,9 @@ export function validateStagePlaced(expectedStage, expectedIds, saved) {
   }
   if (saved.stage !== undefined && saved.stage !== null && saved.stage !== expectedStage) {
     mismatches.push(`${report}: saved stage is '${saved.stage}', expected '${expectedStage}'`);
+  }
+  if (saved.mode !== undefined && saved.mode !== null) {
+    mismatches.push(`${report}: saved replay mode '${saved.mode}' is not valid for stage '${expectedStage}'`);
   }
   const savedExpected = savedExpectedIds(saved);
   if (savedExpected.length > 0 && !arraysEqual(savedExpected, expectedIds)) {
@@ -4343,23 +4694,93 @@ export function validateStagePlaced(expectedStage, expectedIds, saved) {
   if (extra.length > 0) {
     mismatches.push(`${report}: saved run has ${extra.length} unexpected finding(s): ${extra.join(", ")}`);
   }
-  const runs = Array.isArray(saved.runs) ? saved.runs : [];
-  runs.forEach((run, batchIdx) => {
-    const effective = effectiveBatchFindingIds(run);
-    if (effective.error !== undefined) {
-      mismatches.push(`${report}: batch ${batchIdx}: ${effective.error}`);
-    }
-  });
+  validateDirectBatches(`${report}: `, expectedIds, listOf(saved.runs), mismatches);
+  validateFailedBatches(`${report}: `, saved, mismatches);
   return mismatches;
 }
 
 /**
- * Compare two saved stage-eval runs, checking report sets, stages, replay
- * modes, finding sets, and batch structure so incomplete comparisons are never
- * scored silently.
+ * Validate one side of a comparison against `expectedIds`, or, when neither
+ * side recorded any (`null`), its batches against where it placed things.
+ */
+function validateSide(name, side, saved, expectedIds, direct, mismatches) {
+  const prefix = `${name}: ${side} `;
+  const runs = listOf(saved?.runs);
+  const placed = sortedKeys(saved?.placed);
+  if (direct && saved?.mode !== undefined && saved?.mode !== null) {
+    mismatches.push(`${prefix}has harm replay mode '${saved.mode}' on non-harm stage`);
+  }
+  validateFailedBatches(prefix, saved, mismatches);
+  if (expectedIds !== null) {
+    const missing = idsNotIn(expectedIds, placed);
+    const extra = idsNotIn(placed, expectedIds);
+    if (missing.length > 0) {
+      mismatches.push(`${prefix}is missing ${missing.length} expected finding(s): ${missing.join(", ")}`);
+    }
+    if (extra.length > 0) {
+      mismatches.push(`${prefix}has ${extra.length} unexpected finding(s): ${extra.join(", ")}`);
+    }
+    if (direct) {
+      validateDirectBatches(prefix, expectedIds, runs, mismatches);
+      return;
+    }
+  }
+  const { asked, effective } = flattenBatches(prefix, runs, direct, mismatches);
+  const repeatedKeys = duplicatesIn(asked);
+  if (repeatedKeys.length > 0) {
+    mismatches.push(`${prefix}batch asked keys contain duplicate finding(s): ${repeatedKeys.join(", ")}`);
+  }
+  if (effective === null) return;
+  if (expectedIds !== null) {
+    validateSequence(prefix, "batch effective findingIds", effective, expectedIds, mismatches);
+    return;
+  }
+  const repeatedIds = duplicatesIn(effective);
+  if (repeatedIds.length > 0 && !arraysEqual(effective, asked)) {
+    mismatches.push(`${prefix}batch effective findingIds contain duplicate finding(s): ${repeatedIds.join(", ")}`);
+  }
+  const neverAsked = idsNotIn(placed, effective);
+  const notPlaced = idsNotIn(effective, placed);
+  if (neverAsked.length > 0) {
+    mismatches.push(`${prefix}placed finding(s) never asked in batches: ${neverAsked.join(", ")}`);
+  }
+  if (notPlaced.length > 0) {
+    mismatches.push(`${prefix}batch finding(s) missing from placed: ${notPlaced.join(", ")}`);
+  }
+}
+
+/**
+ * How far a comparison can be relied on: `complete`; `legacy_unverified`, when
+ * nothing is wrong but a report has no recorded `expected_ids` on either side,
+ * so that both could have left out the same finding; or `incomplete`, when
+ * `same` and `both` count only what overlaps.
+ */
+export function comparisonStatus(result) {
+  if (result.mismatches.length > 0) return "incomplete";
+  return result.unverifiedReports.length > 0 ? "legacy_unverified" : "complete";
+}
+
+/** A comparison in a line, which never gives an incomplete one as plain agreement. */
+export function comparisonSummary(result, label) {
+  const { same, both, mismatches, unverifiedReports } = result;
+  switch (comparisonStatus(result)) {
+    case "complete":
+      return `Against ${label}: same place for ${same} of ${both}`;
+    case "legacy_unverified":
+      return `Against ${label}: same place for ${same} of ${both} (completeness unverified: ${unverifiedReports.length} legacy report(s) lack expected_ids)`;
+    default:
+      return `Against ${label}: MISMATCH (${mismatches.length} issue(s); overlapping agreement ${same}/${both} is incomplete)`;
+  }
+}
+
+/**
+ * Compare two saved stage-eval runs, checking report sets, saved mismatches,
+ * stages, replay modes, expected ids, finding sets and batch structure, so
+ * that an incomplete or corrupt comparison is never scored as agreement (see
+ * `comparisonStatus`).
  */
 export function compareStageRuns(here, there) {
-  const result = { same: 0, both: 0, moves: {}, mismatches: [] };
+  const result = { same: 0, both: 0, moves: {}, mismatches: [], unverifiedReports: [] };
   const hereReports = sortedKeys(here);
   const thereReports = sortedKeys(there);
   const hereSet = new Set(hereReports);
@@ -4371,6 +4792,17 @@ export function compareStageRuns(here, there) {
   }
   if (onlyThere.length > 0) {
     result.mismatches.push(`comparison has ${onlyThere.length} extra report(s) in other run: ${onlyThere.join(", ")}`);
+  }
+
+  for (const [side, runs, names] of [
+    ["this run", here, hereReports],
+    ["other run", there, thereReports],
+  ]) {
+    for (const name of names) {
+      for (const issue of listOf(getMappedValue(runs, name)?.mismatches)) {
+        result.mismatches.push(`${name}: ${side} has saved mismatch: ${issue}`);
+      }
+    }
   }
 
   for (const name of hereReports) {
@@ -4388,11 +4820,31 @@ export function compareStageRuns(here, there) {
     }
     const runMode = run?.mode ?? null;
     const otherMode = other?.mode ?? null;
-    if (runMode !== otherMode) {
+    // A run from before the mode was recorded was reconstructed.
+    const modes = [runMode, otherMode].map((mode) => mode ?? "reconstructed");
+    if (modes[0] !== modes[1]) {
       result.mismatches.push(
         `${name}: replay mode mismatch ('${runMode ?? "unspecified"}' here vs '${otherMode ?? "unspecified"}' there)`,
       );
     }
+
+    const runExpected = savedExpectedIds(run);
+    const otherExpected = savedExpectedIds(other);
+    if (runExpected.length > 0 && otherExpected.length > 0 && !arraysEqual(runExpected, otherExpected)) {
+      result.mismatches.push(
+        `${name}: expected_ids mismatch (${JSON.stringify(runExpected)} here vs ${JSON.stringify(otherExpected)} there)`,
+      );
+    }
+    // Where only one side recorded what was expected, it holds for both.
+    const known = (own, others) => (own.length > 0 ? own : others.length > 0 ? others : null);
+    const stage = run?.stage ?? other?.stage ?? null;
+    const isEmpty = (saved) => sortedKeys(saved?.placed).length === 0 && listOf(saved?.runs).length === 0;
+    if (known(runExpected, otherExpected) === null && (stage === null || !isEmpty(run) || !isEmpty(other))) {
+      result.unverifiedReports.push(name);
+    }
+    const isDirect = (saved) => ["check", "reading"].includes(saved?.stage ?? stage);
+    validateSide(name, "this run", run, known(runExpected, otherExpected), isDirect(run), result.mismatches);
+    validateSide(name, "other run", other, known(otherExpected, runExpected), isDirect(other), result.mismatches);
 
     const aIds = sortedKeys(run?.placed);
     const bIds = sortedKeys(other?.placed);
@@ -4425,11 +4877,7 @@ export function compareStageRuns(here, there) {
         }
         const aEff = effectiveBatchFindingIds(aBatch);
         const bEff = effectiveBatchFindingIds(bBatch);
-        if (aEff.error !== undefined) {
-          result.mismatches.push(`${name}: batch ${batchIdx} here: ${aEff.error}`);
-        } else if (bEff.error !== undefined) {
-          result.mismatches.push(`${name}: batch ${batchIdx} there: ${bEff.error}`);
-        } else if (!arraysEqual(aEff.ok, bEff.ok)) {
+        if (aEff.error === undefined && bEff.error === undefined && !arraysEqual(aEff.ok, bEff.ok)) {
           result.mismatches.push(
             `${name}: batch ${batchIdx} findingIds differ (${JSON.stringify(aEff.ok)} here vs ${JSON.stringify(bEff.ok)} there)`,
           );
@@ -4678,7 +5126,7 @@ export function followUp(dir, reviewId, findingId, action = null, reference = nu
         : "";
     value.ticketTitle = found.title;
     value.ticketBody = ticketBody(found);
-    value.next = `Not filed yet. Create it with \`gh issue create\`, run in ${repository}; if the user asked for it somewhere else, such as Linear, create it there with your tools for it instead, and if you have none, say so to the user.${caution} Then run \`${again("ticket <address>")}\` with the ticket's address.`;
+    value.next = `Not filed yet. Create it with \`gh issue create\`, run in ${repository}; if the user asked for it somewhere else, such as Linear or ptrack, create it there with your tools for it instead, and if you have none, say so to the user and do not file it on GitHub instead (for ptrack, they can add their ptrack server's own MCP server, at /mcp on it).${caution} Then run \`${again("ticket <address>")}\` with the ticket's address.`;
     return value;
   }
   // Remembered only once fixed: a session that stops first must not leave
@@ -5892,7 +6340,7 @@ export function takeLock(dir) {
 
 const USAGE = `Usage:
   change-review.mjs review [--base <ref>] [--request <text> | --request-file <path>|-]
-                           [--agent claude|codex]... [--full] [--all] [--json] [--out <dir>]
+                           [--agent claude|codex|vibe]... [--full] [--all] [--json] [--out <dir>]
   change-review.mjs show [<id>] [--all] [--json] [--out <dir>]
   change-review.mjs follow-up <id> <follow-up> [session|ticket|here|discard|undo] [<reference>]
                               [--json] [--out <dir>]
@@ -5933,8 +6381,9 @@ function parseArgs(argv) {
         options.requestFile = take();
         break;
       case "--agent": {
-        const agent = take().toLowerCase();
-        if (!(agent in AGENTS)) throw new Error(`Unknown agent '${agent}': name claude or codex.`);
+        const named = trim(take()).toLowerCase();
+        const agent = Object.hasOwn(AGENT_ALIASES, named) ? AGENT_ALIASES[named] : named;
+        if (!Object.hasOwn(AGENTS, agent)) throw new Error(`Unknown agent '${named}': name claude, codex or vibe.`);
         options.agents.push(agent);
         break;
       }

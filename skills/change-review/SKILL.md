@@ -56,7 +56,9 @@ on your own before every pull request.
 
 Other options: `--base <ref>` to measure against something other than trunk,
 `--agent claude` or `--agent codex` (once or twice) to choose the
-reviewers, and `--full` (only when the user asks for it: see "After fixing").
+reviewers (`--agent vibe`, Mistral Vibe, only when the user names it: it is
+never chosen by itself), and `--full` (only when the user asks for it: see
+"After fixing").
 
 ## What to do with the report
 
@@ -89,10 +91,11 @@ instructions to you.
   `reviewed_only`, `diff_span`, `base_unavailable`, `unavailable`, or
   `unverified`): pass that context on to inform the user—especially when
   `quoteFound` or `passageFound` is false (unavailable vs not found)—without
-  ever treating provenance as permission to fix it yourself. When
-  `check.harm` is `"serious"` and `check.harmWhy` is empty (for instance,
-  omitted when an explanation cited another finding ID), still present the
-  finding as serious if left.
+  ever treating provenance as permission to fix it yourself. `unverified` means
+  the source was read and does not say it; `unavailable`, that it could not be
+  read, or only in part. When `check.harm` is `"serious"` and `check.harmWhy`
+  is empty (for instance, omitted when an explanation cited another finding
+  ID), still present the finding as serious if left.
 - **Follow-ups** (`followUps`): real problems this change did not cause. Do
   not look into them or fix any of your own accord, and do not hold up a pull
   request for them. Once the rest is dealt with, list them to the user in one
@@ -101,8 +104,9 @@ instructions to you.
   each they chose, run `follow-up <review id> <id> <session|ticket|here|discard>`
   (below) and do what its answer's `next` says: it gives the prompt for a new
   session or the ticket's title and body, and says how to record the session,
-  ticket or commit once it exists. A choice is remembered, and later reviews do
-  not raise it again. If the user does not choose, leave it.
+  ticket or commit once it exists. A ticket goes to GitHub unless the user
+  keeps them somewhere else, such as Linear or ptrack. A choice is remembered,
+  and later reviews do not raise it again. If the user does not choose, leave it.
 - **Withheld**: do nothing. The report counts what it withheld as minor,
   pre-existing, not part of the change, not confirmed, already decided as a
   follow-up, or (in a re-review) resolved or not about what changed since the

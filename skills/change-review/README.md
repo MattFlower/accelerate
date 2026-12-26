@@ -107,7 +107,7 @@ node scripts/change-review.mjs second-opinion [status|enable|disable|clear] [--j
 | --- | --- |
 | `--base <ref>` | Measure against this branch or commit instead of trunk. |
 | `--request <text>`, `--request-file <path>` | What the change is for, in the asker's words. `--request-file -` reads it from standard input. |
-| `--agent claude\|codex` | Choose the reviewers (give it twice for two). Default: both if installed, else the one there is, twice. |
+| `--agent claude\|codex\|vibe` | Choose the reviewers (give it twice for two). Default: Claude and Codex if both are installed, else the one there is, twice. Mistral Vibe reviews only when named: it is held to reading files, so it cannot run git or search. |
 | `--full` | Review the whole change, where this would be a re-review of what was edited since the last review. |
 | `--json` | The report as JSON for an agent: Fix and Ask first, follow-ups by name only, the reviewers' own summaries left out. |
 | `--all` | Include the withheld findings (and, with `--json`, the reviewers' own summaries). |
@@ -119,7 +119,8 @@ asks the checker about the earlier findings, and on a small change takes no
 less time than the first review). Each step runs on a
 set model and effort, whatever you last chose in your own sessions: Claude on
 Opus 5.5 (Haiku 5.5 for the cheapest step), Codex on GPT-6.2 Astra at
-medium effort, whatever your own Codex default is. Reports are saved as `<repo root>/.change-review/<id>.json` and
+medium effort, whatever your own Codex default is. (Mistral Vibe, when named,
+runs on its own default.) Reports are saved as `<repo root>/.change-review/<id>.json` and
 `<id>.md`, readable by you only (each worktree's in its own folder, where a
 re-review finds the review it follows), and your choices for follow-ups in
 `.change-review/follow-ups/` of the main checkout; the folder ignores itself in
@@ -158,7 +159,8 @@ paths, prompts, requests, ticket references, or raw model responses.
 
 - Bun or Node.js 18+
 - git
-- Claude Code (`claude`) or Codex (`codex`), or both: both is better
+- Claude Code (`claude`) or Codex (`codex`), or both: both is better. Mistral
+  Vibe (`vibe`) can review too, with `--agent vibe`
 
 ## Layout
 
