@@ -1,7 +1,7 @@
 // Tests for change-review.mjs: `node --test` or `bun test`, from this folder
 // or the repository root.
 //
-// Agents are shell scripts named `claude` and `codex` on a scratch search
+// Agents are shell scripts named `claude`, `codex` and `vibe` on a scratch search
 // path, answering by the first words of the prompt they are given. A test
 // that would reach a real agent fails instead: see `safeEnv`.
 
@@ -37,6 +37,7 @@ import {
   SECOND_OPINION_SCHEMA_VERSION,
   Sources,
   WITHHELD_AS,
+  agentArgs,
   appendSecondOpinionEvent,
   appendSecondOpinionReviewAndReconcile,
   assess,
@@ -46,6 +47,8 @@ import {
   clearSecondOpinionLog,
   collectScope,
   compareStageRuns,
+  comparisonStatus,
+  comparisonSummary,
   containsFindingIdToken,
   decide,
   effectiveBatchFindingIds,
@@ -71,6 +74,7 @@ import {
   parseStandings,
   parseUnifiedDiff,
   placed,
+  quotedInText,
   readSecondOpinionEvents,
   readingPrompt,
   reconcileSecondOpinionOwnerDecisionsLocked,
@@ -211,7 +215,7 @@ class Agents {
   /** The environment a review runs in. Refuses one where a real agent is reachable. */
   safeEnv(extra = {}) {
     const path = `${this.bin}:/usr/bin:/bin`;
-    for (const agent of ["claude", "codex"]) {
+    for (const agent of ["claude", "codex", "vibe"]) {
       const found = findOnPath(agent, path);
       if (found !== null && !found.startsWith(this.bin)) {
         throw new Error(`The test search path reaches a real ${agent} at ${found}; refusing to run.`);
@@ -1266,9 +1270,66 @@ describe("reviews", () => {
       report.reviewers.map((r) => r.agent),
       ["Claude 1", "Claude 2"],
     );
-    const unknown = agents.cli(repo, ["review", "--agent", "antigravity"]);
-    assert.equal(unknown.code, 1);
-    assert.match(unknown.stderr, /Unknown agent 'antigravity'/);
+    for (const name of ["antigravity", "constructor"]) {
+      const unknown = agents.cli(repo, ["review", "--agent", name]);
+      assert.equal(unknown.code, 1);
+      assert.ok(unknown.stderr.includes(`Unknown agent '${name}'`), unknown.stderr);
+    }
+  });
+
+  test("Mistral Vibe reviews only when named, held to reading files", () => {
+    const args = ["--enabled-tools", "read_file", "-p", "--output", "text"];
+    // Nothing is pinned for it, at any step.
+    for (const stage of ["review", "pairing", "check", "reading", "harm"]) assert.deepEqual(agentArgs("vibe", stage), args);
+
+    const agents = new Agents();
+    const repo = repository();
+    agents.install("vibe", review([finding("Number lost", 20, "wrong_result", "normal_use")]), {
+      pairs: [{ a: "A1", b: "B1" }],
+    });
+    assert.throws(() => agents.review(repo), /No agent to review with: .*--agent vibe/);
+
+    // Alone, it reviews twice and checks, with its prompt on standard input.
+    agents.checks("vibe", { findings: [{ key: "F1", holds: "yes", cause: "change", intent: "none", why: "Traced." }] });
+    let report = agents.review(repo, ["--agent", "Mistral-Vibe"]);
+    assert.deepEqual(report.reviewers, [
+      { agent: "Mistral Vibe 1", summary: "Read the diff and its callers.", reported: 1 },
+      { agent: "Mistral Vibe 2", summary: "Read the diff and its callers.", reported: 1 },
+    ]);
+    assert.equal(report.checker, "Mistral Vibe");
+    assert.equal(report.findings[0].tier, "fix");
+    assert.ok(agents.read("vibe.prompt").includes("line twenty"));
+    for (const step of ["review", "pairing", "check"]) assert.equal(agents.read(`vibe.${step}-args`).trim(), args.join(" "));
+
+    // Installed beside another, it is not chosen unless named; Claude still checks.
+    agents.install("claude", review([]), NO_PAIRS);
+    report = agents.review(repo);
+    assert.deepEqual(
+      report.reviewers.map((r) => r.agent),
+      ["Claude 1", "Claude 2"],
+    );
+    agents.forget("vibe.check-args");
+    report = agents.review(repo, ["--agent", "vibe", "--agent", "claude"]);
+    assert.deepEqual(
+      report.reviewers.map((r) => r.agent),
+      ["Mistral Vibe", "Claude"],
+    );
+    assert.equal(agents.read("vibe.check-args"), "");
+    assert.ok(agents.read("claude.check-args").includes("--permission-mode plan"));
+  });
+
+  test("a long error keeps its start, where the cause is named, and its end", () => {
+    const agents = new Agents();
+    agents.install("claude", review([]), NO_PAIRS);
+    writeFileSync(
+      join(agents.bin, "codex"),
+      `#!/bin/sh\ncat > /dev/null\necho "error: unexpected argument" >&2\nprintf '%02000d' 0 >&2\necho " see --help" >&2\nexit 2\n`,
+    );
+    chmodSync(join(agents.bin, "codex"), 0o755);
+    const { error } = agents.review(repository()).reviewers[1];
+    assert.match(error, /^Codex exited with code 2: error: unexpected argument/);
+    assert.ok(error.includes("\n…\n") && error.endsWith("see --help"), error);
+    assert.ok(error.length < 700, String(error.length));
   });
 
   test("a review has a page and a worktree has a latest review", () => {
@@ -1621,6 +1682,7 @@ describe("reviews", () => {
     assert.ok(session.next.includes(`--out ${join(realpathSync(repo), ".change-review")}`), session.next);
     const ticket = ask("F1", "ticket").out;
     assert.ok(ticket.ticketBody.includes("Where: src/lib.rs:35") && ticket.next.includes("gh issue create"), ticket.next);
+    assert.ok(ticket.next.includes("such as Linear or ptrack") && ticket.next.includes("do not file it on GitHub instead"));
     assert.ok(!ticket.next.includes("ask the user again"), ticket.next);
     const here = ask("F1", "here").out;
     assert.ok(here.next.includes("in a commit of its own"), here.next);
@@ -4209,6 +4271,252 @@ describe("explanation integrity and citation provenance", () => {
     );
   });
 
+  /** `verifyCitation` as `[found, provenance]`, having checked that `hasQuote` agrees. */
+  function verified(sources, source, quote, request = null) {
+    const { found, provenance } = sources.verifyCitation(source, quote, request);
+    assert.equal(sources.hasQuote(source, quote, request), found, `hasQuote disagreed for ${source} / ${quote}`);
+    return [found, provenance];
+  }
+
+  test("a quotation needs every piece around its ellipses, in order, a short one as a word of its own", () => {
+    // Tempest's cases (`decide.rs`), as they stand there.
+    const cases = [
+      [true, "Never ... publish private reports", "Never publish private reports"],
+      [false, "Never ... publish private reports", "publish private reports"],
+      [false, "Never ... publish private reports", "publish private reports Never"],
+      [false, "publish private reports ... Never", "Never publish private reports"],
+      [false, "keep ... keep ... publish private reports", "keep publish private reports"],
+      [true, "keep ... keep ... publish private reports", "keep calm and keep going to publish private reports"],
+      [false, "publish private reports ... publish private reports", "publish private reports"],
+      [true, "publish private reports ... publish private reports", "publish private reports and publish private reports"],
+      [false, "--- ... --- ... publish private reports", "---- publish private reports"],
+      [true, "Never … publish private reports", "Never ever publish private reports"],
+      [true, "Never...publish private reports", "Never ever publish private reports"],
+      [true, "Never…publish private reports", "Never ever publish private reports"],
+      [true, "// Never ...\n// publish private reports", "// Never\n// publish private reports\n"],
+      [true, "/* Never … */\n* publish private reports", "/* Never */\n* publish private reports\n"],
+      [true, "# Never ...\n# publish private reports", "# Never\n# publish private reports\n"],
+      [true, "> Never ...\n> publish private reports", "> Never\n> publish private reports\n"],
+      [false, "not ... publish private reports", "nothing prevents us from choosing to publish private reports"],
+      [false, "not ... publish private reports", "cannot publish private reports"],
+      [false, "not ... publish private reports", "annotated: publish private reports"],
+      [false, "not ... publish private reports", "handle not_found then publish private reports"],
+      [true, "not ... publish private reports", "Do not, ever, publish private reports."],
+      [true, "not ... publish private reports", "Do _not_ publish private reports."],
+      [true, "not ... publish private reports", "Do **not** publish private reports."],
+      [true, "not ... publish private reports", "nothing here; do not publish private reports."],
+      [true, "don't ... publish private reports", "Please don't publish private reports!"],
+      [true, "a-a ... publish private reports", "xa-a-a publish private reports"],
+      [true, "CONFIG_URL = example", "let doc = r#\"intro\\nCONFIG_URL = example\"#;"],
+      [true, "Never ... CONFIG_URL = example", "let doc = r#\"Never use\\nCONFIG_URL = example\"#;"],
+      [true, "nicht ... private Berichte veröffentlichen", "Bitte nicht private Berichte veröffentlichen."],
+      [false, "nicht ... private Berichte veröffentlichen", "nichts gegen private Berichte veröffentlichen."],
+      [true, "café ... publish private reports", "At café, publish private reports."],
+      [false, "café ... publish private reports", "At cafés, publish private reports."],
+      [false, "cafe ... publish private reports", "At cafe\u0301, publish private reports."],
+      [true, "cafe\u0301 ... publish private reports", "At cafe\u0301, publish private reports."],
+      [false, "cafe\u0301 ... publish private reports", "At cafe\u0301s, publish private reports."],
+      [false, "not ... publish private reports", "cafe\u0301not publish private reports"],
+      [false, "not ... publish private reports", "cafe\u0301_not publish private reports"],
+      [false, "💻 ... publish private reports", "👩\u200d💻 publish private reports"],
+      [true, "👩\u200d💻 ... publish private reports", "👩\u200d💻 publish private reports"],
+      [true, "Never ... publish private reports.", "1\ufe0f\u20e3Never publish private reports."],
+      [false, "Never ... publish private reports.", "1Never publish private reports."],
+      [true, "не ... публиковать приватные отчёты", "Никогда не публиковать приватные отчёты."],
+      [false, "не ... публиковать приватные отчёты", "нет причин публиковать приватные отчёты."],
+      [true, "不要 ... 发布私密报告并保留审计日志", "注意：不要发布私密报告并保留审计日志。"],
+      [false, "不要 ... 发布私密报告并保留审计日志", "注意：发布私密报告并保留审计日志。"],
+      [false, "Never ... do it", "Never do it"],
+      [false, "...", "publish private reports"],
+      [false, "…", "publish private reports"],
+    ];
+    for (const [there, quote, text] of cases) {
+      assert.equal(quotedInText(quote, text), there, `${JSON.stringify(quote)} in ${JSON.stringify(text)}`);
+    }
+  });
+
+  test("a missing short negation is not found, and does not hide a problem that was there before", () => {
+    const repo = repository();
+    sh(repo, "git checkout -q -f main");
+    writeFileSync(join(repo, "policy"), "publish private reports\n");
+    writeFileSync(join(repo, "src/literal.rs"), 'const SPEC: &str = r#"intro\\nCONFIG_URL = example"#;\n');
+    sh(repo, "git add policy src/literal.rs && git commit -q -m add_policy && git checkout -q -b negation-edited");
+    const quote = "Never ... publish private reports";
+
+    // The change puts "Never" in front of what was there.
+    writeFileSync(join(repo, "policy"), "Never publish private reports\n");
+    const edited = new Sources(scopeOf(repo));
+    assert.deepEqual(verified(edited, "policy:1", quote), [true, "reviewed_only"]);
+    assert.deepEqual(verified(edited, "policy:1", "publish private reports"), [true, "base"]);
+    // A long piece may start inside a word: here, after the `\n` of a string.
+    assert.deepEqual(verified(edited, "src/literal.rs:1", "CONFIG_URL = example"), [true, "base"]);
+
+    // Nothing says "Never" any more.
+    writeFileSync(join(repo, "policy"), "publish private reports\n");
+    writeFileSync(join(repo, "src/lib.rs"), "fn changed_elsewhere() {}\n");
+    assert.deepEqual(verified(new Sources(scopeOf(repo)), "policy:1", quote), [false, "unverified"]);
+
+    const agents = new Agents();
+    const found = (title, origin) => ({
+      ...finding(title, 1, "wrong_result", "normal_use"),
+      evidence: "fn changed_elsewhere() {}",
+      origin,
+    });
+    agents.install("claude", review([found("Older leak", "pre_existing"), found("New leak", "introduced")]), {
+      pairs: [
+        { a: "A1", b: "B1" },
+        { a: "A2", b: "B2" },
+      ],
+    });
+    const answer = { holds: "yes", intent: "stated", quote, source: "policy:1", why: "Policy says never." };
+    agents.checks("claude", {
+      findings: [
+        { key: "F1", cause: "change", ...answer },
+        { key: "F2", cause: "before", ...answer },
+      ],
+    });
+    const report = agents.review(repo);
+    assert.deepEqual(
+      Object.fromEntries(
+        report.findings.map((f) => [f.title, [f.tier, f.withheldAs, f.check.quoteFound, f.check.quoteProvenance]]),
+      ),
+      {
+        "Older leak": ["follow_up", undefined, false, "unverified"],
+        "New leak": ["ask", undefined, false, "unverified"],
+      },
+    );
+  });
+
+  test("no match is put together from two hunks or two versions, and a file seen in part is not called read", () => {
+    const repo = repository();
+    sh(repo, "git checkout -q -f main");
+    const lines = Array.from({ length: 100 }, (_, i) => `policy line ${i}`);
+    const filler = Array.from({ length: 48 }, (_, i) => `filler line ${i + 2}\n`).join("");
+    writeFileSync(join(repo, "large"), `${lines.join("\n")}\n`);
+    writeFileSync(join(repo, "src/version_split.txt"), `publish private reports\n${filler}Never log secret tokens\n`);
+    writeFileSync(join(repo, "src/hunk_replace.txt"), "Never allow this\n");
+    writeFileSync(join(repo, "src/span_ok.txt"), "old behavior line\n");
+    writeFileSync(join(repo, "src/deleted_text.md"), "Deleted policy explaining why legacy fallback exists.\n");
+    writeFileSync(join(repo, "src/deleted_bin.dat"), Buffer.from([0x00, 0x01, 0x02, 0xff, 0xfe]));
+    sh(repo, "git add -A && git commit -q -m partial_and_hunks_base && git checkout -q -b partial-and-hunks");
+    const now = [...lines];
+    now[0] = "x".repeat(2_000_001);
+    now[99] = "last line changed";
+    writeFileSync(join(repo, "large"), `${now.join("\n")}\n`);
+    writeFileSync(join(repo, "src/version_split.txt"), `${filler}Never log secret tokens\n`);
+    writeFileSync(join(repo, "src/hunk_replace.txt"), "publish private reports\n");
+    writeFileSync(join(repo, "src/span_ok.txt"), "new behavior line\n");
+    sh(repo, "git rm -q src/deleted_text.md src/deleted_bin.dat");
+    const sources = new Sources(scopeOf(repo));
+
+    for (const [source, quote, ...expected] of [
+      // Too large to read: what the diff shows of it counts, a miss says nothing.
+      ["large", lines[50], false, "unavailable"],
+      ["large", lines[2], true, "base"],
+      ["large", "last line changed", true, "reviewed_only"],
+      // The end of one hunk and the start of the next are not one passage.
+      ["large", `${lines[3]} ${lines[96]}`, false, "unavailable"],
+      ["large", `${lines[3]} ... ${lines[96]}`, false, "unavailable"],
+      // "Never" from one version, the rest from the other.
+      ["src/version_split.txt:1", "Never ... publish private reports", false, "unverified"],
+      ["src/hunk_replace.txt:1", "Never ... publish private reports", false, "unverified"],
+      // In one piece, a removed line and the one put in its place are still found.
+      ["src/span_ok.txt:1", "old behavior line new behavior line", true, "diff_span"],
+      ["src/version_split.txt:1", "publish private reports", true, "base_removed"],
+      // A deleted text file is all in its diff; one that never was, or was binary, is not.
+      ["src/never_existed.rs:1", "publish private reports", false, "unavailable"],
+      ["src/deleted_text.md:1", "Deleted policy explaining why legacy fallback exists.", true, "base_removed"],
+      ["src/deleted_text.md:1", "Quote absent from deleted file.", false, "unverified"],
+      ["src/deleted_bin.dat:1", "Quote absent from binary file.", false, "unavailable"],
+    ]) {
+      assert.deepEqual(verified(sources, source, quote), expected, `${source}: ${quote}`);
+    }
+  });
+
+  test("a hunk that only adds or only removes keeps the passage as it was, and as it is", () => {
+    const repo = repository();
+    sh(repo, "git checkout -q -f main");
+    const padding = "x".repeat(2_000_001);
+    writeFileSync(join(repo, "src/insert_split.txt"), "Never\npublish private reports\n");
+    writeFileSync(join(repo, "src/large_delete.txt"), `Never\nsilently\npublish private reports\n${padding}\n`);
+    sh(repo, "git add src && git commit -q -m single_sided && git checkout -q -b single-sided-hunks");
+    writeFileSync(join(repo, "src/insert_split.txt"), "Never\nsilently\npublish private reports\n");
+    writeFileSync(join(repo, "src/large_delete.txt"), `Never\npublish private reports\n${padding}\n`);
+    const sources = new Sources(scopeOf(repo));
+    const quote = "Never publish private reports";
+    assert.deepEqual(verified(sources, "src/insert_split.txt:1", quote), [true, "base_removed"]);
+    // The base is too large to read as well.
+    assert.deepEqual(verified(sources, "src/large_delete.txt:1", quote), [true, "base_unavailable"]);
+  });
+
+  test("lines the reviewers were shown are found though the file was edited since", () => {
+    const repo = repository();
+    sh(repo, "git checkout -q -f main");
+    writeFileSync(join(repo, "src/replace.rs"), "// Old policy line.\nfn f() {}\n");
+    writeFileSync(join(repo, "src/append.rs"), "fn g() {}\n");
+    sh(repo, "git add src && git commit -q -m add_mid_review_files && git checkout -q -b mid-review-edit");
+    writeFileSync(
+      join(repo, "src/replace.rs"),
+      "// Never skip audit logging.\n// Always publish private reports safely.\nfn f() {}\n",
+    );
+    writeFileSync(join(repo, "src/append.rs"), "fn g() {}\n// Added policy line seen by reviewer.\n");
+    const scope = scopeOf(repo);
+    writeFileSync(join(repo, "src/replace.rs"), "fn f() {}\n");
+    writeFileSync(join(repo, "src/append.rs"), "fn g() {}\n");
+    const sources = new Sources(scope);
+    assert.deepEqual(verified(sources, "src/replace.rs:1-2", "Never ... publish private reports safely."), [
+      true,
+      "reviewed_only",
+    ]);
+    assert.deepEqual(verified(sources, "src/append.rs:2", "Added policy line seen by reviewer."), [true, "reviewed_only"]);
+  });
+
+  test("the request and a file named `request` are told apart, and no path leads out of the worktree or into .git", () => {
+    const externalDir = scratch("cr-ext-");
+    const externalFile = join(externalDir, "outside.txt");
+    const secret = "External secret quote that must stay blocked.";
+    writeFileSync(externalFile, `${secret}\n`);
+    const repo = repository();
+    sh(repo, "git checkout -q -f main");
+    writeFileSync(join(repo, "request"), `${"\n".repeat(11)}publish private reports\n`);
+    writeFileSync(join(repo, "request-policy.md"), "Preserve policy file wording.\n");
+    sh(repo, "git add request request-policy.md && git commit -q -m add_request_file && git checkout -q -b request-names");
+    symlinkSync(externalFile, join(repo, "tracked_escape_link.txt"));
+    symlinkSync(externalDir, join(repo, "escape_dir"));
+    writeFileSync(join(repo, "src/lib.rs"), "fn edited_line() {}\n");
+    sh(repo, "git add tracked_escape_link.txt src/lib.rs");
+    const sources = new Sources(scopeOf(repo));
+    const request = "A completely different owner instruction.";
+
+    // Labels of the request are never looked up in the file of that name.
+    for (const label of ["request:12", "`request`", "`request:12`"]) {
+      assert.deepEqual(verified(sources, label, "publish private reports", request), [false, "unverified"], label);
+    }
+    assert.deepEqual(verified(sources, "request:12", "publish private reports"), [false, "unavailable"]);
+    for (const label of ["request", "Request", "`request`", "request (paragraph 2)", "Request: section 1", "request, note"]) {
+      assert.deepEqual(verified(sources, label, request, request), [true, "request"], label);
+    }
+    // And the file, never in the request.
+    for (const label of ["./request:12", "`./request:12`"]) {
+      assert.deepEqual(verified(sources, label, "publish private reports", request), [true, "base"], label);
+    }
+    assert.deepEqual(verified(sources, "./request:12", request, request), [false, "unverified"]);
+    assert.deepEqual(verified(sources, "request-policy.md:1", "Preserve policy file wording.", request), [true, "base"]);
+
+    for (const [source, quote] of [
+      ["tracked_escape_link.txt:1", secret],
+      // Not even where the link points, which the diff shows.
+      ["tracked_escape_link.txt:1", externalFile],
+      ["escape_dir/outside.txt:1", secret],
+      ["../outside.txt:1", secret],
+      [`${externalFile}:1`, secret],
+      [".git/HEAD:1", "ref: refs/heads/"],
+      [".GIT/HEAD:1", "ref: refs/heads/"],
+    ]) {
+      assert.deepEqual(verified(sources, source, quote, request), [false, "unavailable"], source);
+    }
+  });
+
   test("end-to-end provenance for intent quotes and open-reading passages preserves placement and renders all provenance labels", () => {
     const repo = repository();
     writeFileSync(join(repo, "src/new.rs"), "// Intentional branch behavior note in reviewed file.\nfn new() {}\n");
@@ -4977,5 +5285,161 @@ describe("harmStage replay inputs and mismatch detection", () => {
     assert.deepEqual(aligned.mismatches, []);
     assert.deepEqual([aligned.same, aligned.both], [2, 3]);
     assert.equal(aligned.moves["limited->serious"], 1);
+  });
+
+  /** Asserts that one of `issues` holds each of `parts`. */
+  function says(issues, ...parts) {
+    assert.ok(
+      issues.some((issue) => parts.every((part) => issue.includes(part))),
+      `expected ${JSON.stringify(parts)} in ${JSON.stringify(issues, null, 2)}`,
+    );
+  }
+
+  test("a check or reading run must have asked about each finding once, in order, by its own id", () => {
+    const one = { report: "r.1", stage: "check", expected_ids: ["F1"], placed: { F1: "fix" } };
+    const two = { report: "r.1", placed: { F1: "fix", F2: "ask" } };
+    const check = (expected, saved, stage = "check") => validateStagePlaced(stage, expected, saved);
+
+    // As it should be: in batches, one left unanswered; from before `stage` and
+    // `expected_ids` were recorded; and with nothing to ask.
+    assert.deepEqual(
+      check(
+        ["F1", "F2", "F3"],
+        {
+          report: "r.1",
+          stage: "reading",
+          expected_ids: ["F1", "F2", "F3"],
+          runs: [{ asked: ["F1", "F2"] }, { asked: ["F3"], findingIds: ["F3"] }],
+          placed: { F1: "one", F2: "open", F3: "unanswered" },
+        },
+        "reading",
+      ),
+      [],
+    );
+    assert.deepEqual(check(["F1", "F2"], { ...two, runs: [{ asked: ["F1", "F2"] }] }), []);
+    assert.deepEqual(check([], { report: "r.1", stage: "check", runs: [], placed: {} }), []);
+
+    // A batch that failed still asked. One nobody asked about is another matter,
+    // and so is a place for one whose batch failed.
+    const failed = { ...two, placed: { F1: "unanswered", F2: "unanswered" } };
+    assert.deepEqual(check(["F1", "F2"], { ...failed, runs: [{ asked: ["F1", "F2"], error: "timed out" }] }), []);
+    says(check(["F1", "F2"], { ...failed, runs: [{ asked: ["F1"] }] }), "batch asked keys are missing 1", "F2");
+    says(
+      check(["F1", "F2"], { ...two, runs: [{ asked: ["F1", "F2"], error: "timed out" }] }),
+      "failed batch 0 has non-unanswered placement 'fix' for 'F1'",
+    );
+
+    const wrongKey = check(["F1"], { ...one, runs: [{ asked: ["F2"] }] });
+    says(wrongKey, "batch asked keys are missing 1 expected finding(s): F1");
+    says(wrongKey, "batch asked keys contain 1 unexpected finding(s): F2");
+    for (const runs of [[{ asked: ["F1", "F1", "F2"] }], [{ asked: ["F1"] }, { asked: ["F1", "F2"] }]]) {
+      says(check(["F1", "F2"], { ...two, runs }), "duplicate finding(s): F1");
+    }
+    for (const runs of [[{ asked: ["F2", "F1"] }], [{ asked: ["F2"] }, { asked: ["F1"] }]]) {
+      says(check(["F1", "F2"], { ...two, runs }), "order", "differs");
+    }
+    says(check(["F1"], { ...one, runs: [{ asked: ["F1"], findingIds: ["F2"] }] }), "findingIds", "asked keys");
+    const masked = check(["F1"], { ...one, runs: [{ asked: ["F9"], findingIds: ["F1"] }] });
+    says(masked, "findingIds", "asked keys");
+    says(masked, "batch asked keys are missing 1");
+    says(check(["F1"], { ...one, runs: [{ asked: ["F1"], findingIds: ["F1", "F2"] }] }), "does not match asked length");
+    says(check(["F1"], { ...one, runs: [{ asked: ["F1"] }, { asked: [] }] }), "batch 1 asked no findings");
+    says(check(["F1"], { ...one, mode: "exact", runs: [{ asked: ["F1"] }] }), "saved replay mode 'exact' is not valid");
+  });
+
+  test("a comparison of runs that left something out is never given as agreement", () => {
+    const compare = (here, there) => compareStageRuns({ "r.1": here }, { "r.1": there });
+    const both = {
+      stage: "check",
+      expected_ids: ["F1", "F2"],
+      runs: [{ asked: ["F1", "F2"] }],
+      placed: { F1: "fix", F2: "ask" },
+    };
+    const legacy = { runs: both.runs, placed: both.placed };
+
+    const complete = compare(both, both);
+    assert.deepEqual([complete.mismatches, comparisonStatus(complete)], [[], "complete"]);
+    assert.equal(comparisonSummary(complete, "baseline"), "Against baseline: same place for 2 of 2");
+
+    // Both left out the same one.
+    const partial = { ...both, runs: [{ asked: ["F1"] }], placed: { F1: "fix" } };
+    const shared = compare(partial, partial);
+    assert.deepEqual([shared.same, shared.both, comparisonStatus(shared)], [1, 1, "incomplete"]);
+    says(shared.mismatches, "this run is missing 1 expected finding(s): F2");
+    says(shared.mismatches, "other run is missing 1 expected finding(s): F2");
+    assert.match(comparisonSummary(shared, "baseline"), /MISMATCH .* 1\/1 is incomplete/);
+
+    // What either run was saved with, and ids or an order that contradict.
+    says(compare(both, { ...both, mismatches: ["wrong input"] }).mismatches, "other run has saved mismatch: wrong input");
+    says(compare({ ...both, mismatches: ["wrong input"] }, both).mismatches, "this run has saved mismatch: wrong input");
+    const reordered = { ...both, expected_ids: ["F2", "F1"], runs: [{ asked: ["F2", "F1"] }] };
+    says(compare(both, reordered).mismatches, "expected_ids mismatch");
+
+    // Runs from before `expected_ids` agree, but nothing says they are whole;
+    // beside one that has them, they are.
+    const old = compare(legacy, { ...legacy, placed: { F1: "fix", F2: "withheld" } });
+    assert.deepEqual([old.mismatches, old.same, old.both, old.unverifiedReports], [[], 1, 2, ["r.1"]]);
+    assert.equal(comparisonStatus(old), "legacy_unverified");
+    assert.ok(comparisonSummary(old, "legacy").includes("completeness unverified: 1 legacy report(s)"));
+    assert.equal(comparisonStatus(compare(both, legacy)), "complete");
+    const empty = { stage: "reading", runs: [], placed: {} };
+    assert.equal(comparisonStatus(compare(empty, empty)), "complete");
+    const corrupt = { runs: [{ asked: ["F2"] }], placed: { F1: "fix" } };
+    const corrupted = compare(corrupt, corrupt).mismatches;
+    says(corrupted, "placed finding(s) never asked in batches: F1");
+    says(corrupted, "batch finding(s) missing from placed: F2");
+
+    // Harm runs, whose keys are not the final ids.
+    const harm = {
+      stage: "harm",
+      mode: "exact",
+      expected_ids: ["F1", "F2"],
+      runs: [{ asked: ["F9"], findingIds: ["F1"] }],
+      placed: { F1: "serious" },
+    };
+    says(compare(harm, harm).mismatches, "batch effective findingIds are missing 1 expected finding(s): F2");
+    // A harm mode on another stage does not turn off the check of its keys.
+    const spoofed = { ...harm, stage: "check", expected_ids: ["F1"] };
+    const spoofs = compare(spoofed, spoofed).mismatches;
+    says(spoofs, "harm replay mode 'exact' on non-harm stage");
+    says(spoofs, "findingIds", "asked keys");
+    // One from before the mode was recorded was reconstructed, and not exact.
+    const rebuilt = { ...both, stage: "harm", mode: "reconstructed", placed: { F1: "serious", F2: "limited" } };
+    const before = { runs: rebuilt.runs, placed: rebuilt.placed };
+    assert.equal(comparisonStatus(compare(rebuilt, before)), "complete");
+    says(compare({ ...rebuilt, mode: "exact" }, before).mismatches, "replay mode mismatch ('exact' here vs 'unspecified' there)");
+  });
+
+  test("a harm replay whose batch failed is valid only with nothing placed", () => {
+    const report = {
+      ...emptyReport(),
+      findings: [syntheticFinding("F1", "ask", statedAskCheck("s")), syntheticFinding("F2", "follow_up", followUpCheck("f"))],
+      harmStage: {
+        inputs: [
+          { inputKey: "F9", findingId: "F1", batch: 0, answered: true },
+          { inputKey: "F10", findingId: "F2", batch: 0, answered: false },
+        ],
+        batchSize: CHECK_BATCH,
+      },
+    };
+    const saved = {
+      report: "harm.1",
+      stage: "harm",
+      mode: "exact",
+      expected_ids: ["F1", "F2"],
+      runs: [{ asked: ["F9", "F10"], findingIds: ["F1", "F2"], error: "provider 503" }],
+      placed: { F1: "unanswered", F2: "unanswered" },
+    };
+    assert.deepEqual(validateHarmSaved(harmPlan(report), saved), []);
+    says(
+      validateHarmSaved(harmPlan(report), { ...saved, placed: { F1: "serious", F2: "unanswered" } }),
+      "failed batch 0 has non-unanswered placement 'serious' for 'F1'",
+    );
+    // From before any of it was recorded.
+    const { harmStage, ...older } = report;
+    assert.deepEqual(
+      validateHarmSaved(harmPlan(older), { report: "harm.1", runs: [{ asked: ["F1", "F2"] }], placed: saved.placed }),
+      [],
+    );
   });
 });

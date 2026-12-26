@@ -57,7 +57,11 @@ saved review looks only at what was edited since: see "Re-review".
    at once. Claude runs `claude -p --output-format json --permission-mode
    plan`; Codex runs `codex exec --sandbox read-only --skip-git-repo-check -`.
    Both read the prompt from standard input, in the repository's root. Every
-   run is told its model and effort (see "Models and effort").
+   run is told its model and effort (see "Models and effort"). Mistral Vibe
+   reviews only when named (`--agent vibe`), as `vibe --enabled-tools read_file
+   -p --output text`: that holds it to reading files, but leaves it no shell,
+   so it can run neither git nor a search, as the prompts expect of a checker.
+   Nothing about it has been measured.
 3. **Focused pass**, only when Codex reviews: a third run, by Codex, that is
    given no diff and no request and looks only for (A) filters the change adds
    or alters, trying to construct inputs that get past them, and (B) output
@@ -122,7 +126,7 @@ saved review looks only at what was edited since: see "Re-review".
     what both reviewers found; then severity; then findings whose quoted code
     is really in the file. Findings are numbered F1, F2, … in that order.
 11. **Quotations are looked up** where the checker says they are
-    (`Sources.verifyCitation`, preserving `Sources.hasQuote` semantics), and
+    (`Sources.verifyCitation` and `Sources.hasQuote`, which share one lookup), and
     the report records informational provenance (`quoteProvenance` for intent
     quotations, `passageProvenance` for open-reading passages: `request`,
     `base`, `base_removed`, `reviewed_only`, `diff_span`, `base_unavailable`,
@@ -135,6 +139,29 @@ saved review looks only at what was edited since: see "Re-review".
     escaping file/directory symlinks). Provenance only informs the owner; it
     never moves a finding or grants automatic Fix permission. Older saved
     reports without provenance fields still render cleanly.
+    - **Every piece around an ellipsis must be there**, in order and without
+      overlap, and at least one must be 12 characters or more. A shorter piece
+      (`Never`, `not`) must be a word of its own, not part of `nothing`,
+      `cannot` or `not_found`. Such pieces used to be passed over, so `Never
+      ... publish private reports` was found in text that says to publish them,
+      and an older defect was withheld as meant on the strength of it. A long
+      piece may still start or end inside a word (after the `\n` of a string
+      literal, say). Punctuation, emphasis (`_not_`), comment marks, and
+      scripts that put no spaces between words are allowed for.
+    - **Each version of the file and each hunk of its diff is searched on its
+      own**, so a match is never put together from the file as it was and as it
+      is, or from either side of the gap between two hunks. A quotation in one
+      piece may still run from a removed line into the one put in its place
+      (`diff_span`).
+    - **A miss counts as `unverified` only where all of the source was seen**:
+      the file on disk, or a deleted text file, all of which is in its diff. For
+      a file too large to read, what its diff shows can be found, and a miss is
+      `unavailable`.
+    - **`request` always means the request**, with or without backticks or a
+      place in it (`request:12`, `request (paragraph 2)`). A file of that name
+      at the root is cited as `./request:12`. Neither is searched for the other.
+    - A link, a path out of the worktree, and anything under `.git` (in any
+      case) are never read, nor is what the diff shows for them.
 
 ### Severity
 
@@ -549,6 +576,17 @@ public outputs:
   (`exact` vs `reconstructed`), stage mismatches, batch count/key/mapping
   divergences, and invalid metadata instead of silently scoring incomplete
   intersections.
+  - For the check and reading stages, `validateStagePlaced` wants the batches'
+    keys, end to end, to be the expected finding ids once each and in order. A
+    batch that failed still asked, so it is valid when its keys are right and
+    nothing it asked about was placed; a finding no batch asked about is not.
+  - `compareStageRuns` holds each side to the `expected_ids` either side
+    recorded, and reports mismatches a run was saved with, so two runs that left
+    out the same finding do not agree. `comparisonStatus` says `complete`,
+    `legacy_unverified` (nothing wrong, but neither side recorded
+    `expected_ids`, so both could be missing something) or `incomplete`, and
+    `comparisonSummary` never words the last two as plain agreement. A run
+    saved before the replay mode was recorded counts as `reconstructed`.
 - **Remaining fidelity limitations:** Older reports without `harmStage` cannot
   recover original pre-sort keys, pre-sort ordering, original batch boundaries
   across >8 weighed findings, or whether `harm: "unrated"` came from a failed
@@ -562,7 +600,9 @@ public outputs:
   has `tempest review --full` and a `full` argument on its MCP tool.
 - No setting for "always before a pull request": the agent runs it when asked.
 - Antigravity is not offered as a reviewer (headless, it cannot be held to
-  reading).
+  reading). Mistral Vibe can be, and is offered as in Tempest: only when named.
+  Tempest's environment variables for its model and effort are not read, as for
+  the other agents.
 - Reports are kept in the repository, in `.change-review/`, which ignores
   itself, rather than in an application's data folder.
 - Only the current worktree is reviewed, not a pull request by number.
@@ -578,7 +618,8 @@ public outputs:
   reports in its desktop session panel (`tempest-panels`). Accelerate keeps the
   same private `harmStage` on-disk schema, public-output redaction, and exported
   JS replay/validation/comparison helpers (`harmPlan`, `harmPrompts`,
-  `mapHarmRuns`, `validateHarmSaved`, `validateStagePlaced`, `compareStageRuns`)
+  `mapHarmRuns`, `validateHarmSaved`, `validateStagePlaced`, `compareStageRuns`,
+  `comparisonStatus`, `comparisonSummary`)
   for offline verification without adding a separate IDE or Rust harness.
 - Re-review: the earlier review is looked for in the folder the new report is
   saved to (the worktree's own `.change-review/`, or `--out`) and must name
@@ -591,9 +632,15 @@ public outputs:
   here shows the round in an app.
 - Follow-ups: choices are kept in the main checkout's `.change-review/`
   rather than the application's data; a ticket goes to GitHub (`gh issue
-  create`) unless the user names another tracker, where Tempest uses Linear
-  when the repository has a team key in its settings; a new session is a git
-  worktree the agent makes, not a Tempest worktree.
+  create`) unless the user names another tracker, such as Linear or ptrack,
+  where Tempest uses the one of those two that the repository's settings have a
+  team key for; a new session is a git worktree the agent makes, not a Tempest
+  worktree.
+- Tempest's tools for measuring reviews are left out with its eval harness:
+  the record of how each known defect was matched to a finding, the linking of
+  repair results, the dev-only capture of paired findings and the snapshots
+  kept for it, and the evidence evaluator that reads them. None of them runs in
+  a live review.
 - Second-opinion shadow trial: opt-in config (`config.json` with
   `changeReviewSecondOpinion: true`, toggled via `second-opinion enable|disable`
   or overridden with `CHANGE_REVIEW_SECOND_OPINION=1`) and metrics
