@@ -91,6 +91,10 @@ body {
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
+.hr-js #hr-static { display: none; }
+#hr-static { max-width: 52rem; margin: auto; padding: 24px; font: 16px/1.6 system-ui; overflow-wrap: anywhere; }
+#hr-static h1 { margin-top: 0; font-size: 1.5rem; }
+#hr-static h2 { font-size: 1.1rem; }
 a { color: var(--link); text-decoration: none; }
 a:hover { text-decoration: underline; text-underline-offset: 2px; }
 button { font: inherit; color: inherit; }

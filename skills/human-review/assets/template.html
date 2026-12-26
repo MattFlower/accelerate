@@ -9,13 +9,23 @@
 <title>%TITLE%</title>
 <style>/*%FONT_FACE%*/
 /*%CSS%*/</style>
-<script>try{var t=localStorage.getItem("hr:theme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t}catch(e){}</script>
+<script>document.documentElement.classList.add("hr-js");
+try{var t=localStorage.getItem("hr:theme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t}catch(e){}</script>
 </head>
 <body>
 <noscript><p style="padding:24px;font:16px system-ui">This review needs JavaScript to render.</p></noscript>
+%STATIC%
 <div id="app" aria-busy="true"></div>
 <script type="application/json" id="hr-data">%DATA%</script>
 <script>/*%VENDOR%*/</script>
 <script>/*%APP%*/</script>
+<img alt="" hidden src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" onload="
+  if (window.__hrStarted) return;
+  for (const old of document.querySelectorAll('script:not([type]), script[type=&quot;text/javascript&quot;]')) {
+    const script = document.createElement('script');
+    script.textContent = old.textContent;
+    old.replaceWith(script);
+  }
+">
 </body>
 </html>
