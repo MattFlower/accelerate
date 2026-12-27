@@ -86,6 +86,7 @@
           "file",
           "line",
           "title",
+          "reason",
           "why_dropped",
           "evidence"
         ],
@@ -98,6 +99,18 @@
           },
           "title": {
             "type": "string"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "disproved",
+              "unlikely",
+              "minor",
+              "pre-existing",
+              "out-of-scope",
+              "assumed-guard",
+              "other"
+            ]
           },
           "why_dropped": {
             "type": "string"

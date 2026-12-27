@@ -100,7 +100,7 @@ test('dropped arm changes only the output contract and adds one paragraph', pinn
   const entry = cases.find(item => item.id === 'review-178');
   const { keep, options } = assertPinnedRendering(t, entry, referencePrompt(pinnedPrompts()));
   assert.equal(buildPrompt(entry, { ...options, droppedField: 'off' }), keep);
-  const paragraph = 'Also return `dropped`: every candidate problem you investigated and ruled out, each with `why_dropped` and `evidence`. `evidence` is the `path:line` locations that show it cannot happen; write an empty string if you have no code proof. Return an empty list if you ruled nothing out.';
+  const paragraph = 'Also return `dropped`: every candidate problem you investigated and ruled out, each with `reason`, `why_dropped` and `evidence`. Give each a `reason`: `disproved` (the code shows it cannot happen), `unlikely`, `minor`, `pre-existing`, `out-of-scope`, `assumed-guard` (you assumed a caller, lock or check elsewhere prevents it), or `other`. `evidence` is the `path:line` locations that show it cannot happen; write an empty string if you have no code proof. Return an empty list if you ruled nothing out.';
   const on = buildPrompt(entry, { ...options, droppedField: 'on' });
   assert.equal(on, keep.slice(0, -OUTPUT_CONTRACT.length) +
     OUTPUT_CONTRACT.replace('findings.schema.json', 'findings-dropped.schema.json') + '\n\n' + paragraph);

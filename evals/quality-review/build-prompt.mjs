@@ -6,7 +6,7 @@ export const PROMPT_SOURCE_PIN = 'e42003a';
 export const DEFAULT_VERIFIER_CLAUSE = 'keep';
 export const VERIFIER_CLAUSE = '; a separate step verifies each finding';
 export const OUTPUT_CONTRACT = 'Return JSON matching findings.schema.json, with a single top-level findings array.';
-const DROPPED_PARAGRAPH = "Also return `dropped`: every candidate problem you investigated and ruled out, each with `why_dropped` and `evidence`. `evidence` is the `path:line` locations that show it cannot happen; write an empty string if you have no code proof. Return an empty list if you ruled nothing out.";
+const DROPPED_PARAGRAPH = "Also return `dropped`: every candidate problem you investigated and ruled out, each with `reason`, `why_dropped` and `evidence`. Give each a `reason`: `disproved` (the code shows it cannot happen), `unlikely`, `minor`, `pre-existing`, `out-of-scope`, `assumed-guard` (you assumed a caller, lock or check elsewhere prevents it), or `other`. `evidence` is the `path:line` locations that show it cannot happen; write an empty string if you have no code proof. Return an empty list if you ruled nothing out.";
 export const ORIGINAL_SUMMARY_CLAUSE = '; mention them in your summary as checks you could not run';
 export const ORIGINAL_VERDICT_RULE = "Return your assessment in verdict; the pipeline derives its decision from findings.";
 

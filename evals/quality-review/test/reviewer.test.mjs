@@ -24,7 +24,7 @@ function fixture(t) {
   const promptFile = join(root, 'prompt'); writeFileSync(promptFile, Buffer.from('exact prompt\r\n\u00e9\n\0'));
   return { budget: callBudget(10), root, source, base, head, caseRepo, expectedShas, promptFile, caseId: 'test-1', model: 'fake-model', effort: 'high', sample: 1, outDir: join(root, 'out'), scratchRoot: root };
 }
-const dismissal = { file: 'x', line: 1, title: 'Resolved', why_dropped: 'Guard rejects it', evidence: 'x:2' };
+const dismissal = { file: 'x', line: 1, title: 'Resolved', reason: 'disproved', why_dropped: 'Guard rejects it', evidence: 'x:2' };
 function fake(opts, runtime, mode) {
   const bin = join(opts.root, runtime), marker = join(opts.root, 'received.json');
   writeFileSync(bin, `#!${process.execPath}
@@ -332,6 +332,8 @@ test('Codex counts each model field and preserves top-level reporting', () => {
 test('off preserves both CLI schema arguments and on selects the extended schema', () => {
   const schemaUrl = new URL('../findings.schema.json', import.meta.url);
   const original = readFileSync(schemaUrl);
+  assert.equal(createHash('sha256').update(original).digest('hex'),
+    '093bebddd9fd65363c5d2c7dff90e114fb74663d814956b06621ad78466ffe50');
   const extended = readFileSync(new URL('../findings-dropped.schema.json', import.meta.url));
   for (const runtime of ['codex', 'claude']) {
     const opts = { runtime, caseRepo: '/tmp/case', model: 'm', effort: 'high' };
@@ -355,6 +357,7 @@ test('reviewer validates and retains dropped candidates only in the on arm', asy
   assert.throws(() => validateFindings({ findings: [] }, 'on'), /Missing review.dropped/);
   assert.throws(() => validateFindings({ findings: [], dropped: [{ ...dismissal, line: '1' }] }, 'on'), /Invalid type/);
   const f = fixture(t), runtime = 'claude';
+  assert.throws(() => validateFindings({ findings: [], dropped: [{ ...dismissal, reason: 'unknown' }] }, 'on'), /Invalid enum/);
   const { bin } = fake(f, runtime, 'dropped');
   const result = await runReviewer({ ...f, runtime, bin, promptMetadata: { droppedField: 'on' } });
   assert.equal(result.status, 'ok', result.error);

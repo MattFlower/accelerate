@@ -607,6 +607,13 @@ match is referenced, other non-empty evidence is prose-only, and evidence that
 is blank after trimming is empty. Prose-only and empty evidence both count
 toward `shareWithoutCodeProof`.
 
+Each dropped candidate requires a `reason` from the seven listed choices.
+In [FIDA-Bench (arXiv 2612.21511)](https://arxiv.org/abs/2612.21511), listing
+what to disclose reduced omissions more than an open-ended instruction did.
+For each arm, `byReason` counts candidates and `evidenceByReason` splits each
+count into `referenced`, `proseOnly`, and `empty`. Missing or unrecognized
+reasons count as `unknown` in both.
+
 The `dropped` list is self-reported and undercounts. In Rocchia (2611.23274),
 70–71% of residue records said nothing remained open. Transcripts remain the
 primary source for A12 step 1. A ruling step should look first at dismissals

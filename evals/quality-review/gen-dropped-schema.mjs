@@ -10,6 +10,10 @@ const properties = {
   file: { type: 'string' },
   line: { type: 'integer' },
   title: { type: 'string' },
+  reason: {
+    type: 'string',
+    enum: ['disproved', 'unlikely', 'minor', 'pre-existing', 'out-of-scope', 'assumed-guard', 'other'],
+  },
   why_dropped: { type: 'string' },
   evidence: { type: 'string' },
 };
