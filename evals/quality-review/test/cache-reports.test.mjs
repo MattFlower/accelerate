@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { JUDGE_PROMPT_VERSION, judgePayload, keyFor, metricsReport, targetOf, wilson } from '../judge.mjs';
+import { JUDGE_PROMPT_VERSION, goldSourceReport, judgedMetrics, judgePayload, keyFor, metricsReport, targetOf, wilson } from '../judge.mjs';
 import { main as volume } from '../matched-volume-report.mjs';
 
 const judges = ['codex:one', 'claude:two'];
@@ -21,12 +21,12 @@ function trial(sample, ...severities) {
   })) };
 }
 
-function fixture(t) {
+function fixture(t, caseItem = item) {
   const root = mkdtempSync(join(tmpdir(), 'qr-reports-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const [a, b, cache, cases, out] = ['a', 'b', 'cache', 'cases.json', 'out.json'].map(name => join(root, name));
   for (const dir of [a, b, cache]) mkdirSync(dir);
-  writeFileSync(cases, JSON.stringify({ cases: [item, { id: 'clean', kind: 'clean' }] }));
+  writeFileSync(cases, JSON.stringify({ cases: [caseItem, { id: 'clean', kind: 'clean' }] }));
   const flags = ['--cases', cases, '--judge', judges[0], '--judge', judges[1]];
   function write(dir, trials) {
     writeFileSync(join(dir, 'trials.jsonl'), trials.map(row => JSON.stringify(row)).join('\n'));
@@ -34,13 +34,13 @@ function fixture(t) {
   function put(dir, row, ids, { version, historical = false, targets = judges } = {}) {
     for (const target of targets) {
       const judge = targetOf(target);
-      const matches = item.defects.map((_, i) => ({
+      const matches = caseItem.defects.map((_, i) => ({
         gold: `G${i + 1}`, finding: ids[i] ?? null, confidence: 1, reason: 'fixture',
       }));
       const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
       const key = historical
-        ? hash([version, judge, item.id, hash(item.defects), hash(judgePayload(item, row.findings).findings)])
-        : keyFor(judge, item, row.findings);
+        ? hash([version, judge, caseItem.id, hash(caseItem.defects), hash(judgePayload(caseItem, row.findings).findings)])
+        : keyFor(judge, caseItem, row.findings);
       writeFileSync(join(dir, key + '.json'), JSON.stringify({ judge, matches, promptVersion: version }));
     }
   }
@@ -60,6 +60,54 @@ function fixture(t) {
     },
   };
 }
+
+test('gold sources count all real cases and split only fully judged recall', t => {
+  const mixed = { ...item, defects: item.defects.map((d, i) => ({ ...d, foundBy: ['a', 'b', 'a', 'optional'][i] })) };
+  const cases = [mixed, { ...mixed, id: 'unused', defects: [mixed.defects[1]] }, { ...mixed, id: 'clean', kind: 'clean' }];
+  const { cache, put } = fixture(t, mixed);
+  const row = trial(1, 'major', 'blocker', 'minor'), partial = trial(2, 'major');
+  put(cache, row, ['F1', 'F2', 'F3']);
+  put(cache, row, ['F1', null, 'F3'], { targets: [judges[1]] });
+  put(cache, partial, ['F1'], { targets: [judges[0]] });
+  const rows = [row, { ...row, sample: 3 }, partial];
+  const { singleSource, sources } = goldSourceReport(rows, cases, judges, cache);
+  assert.equal(singleSource, false);
+  assert.deepEqual(sources, {
+    a: { cases: 1, requiredGold: 2, recall: { numerator: 2, denominator: 4, rate: 0.5, ci: wilson(2, 4) } },
+    b: { cases: 2, requiredGold: 2, recall: { numerator: 0, denominator: 2, rate: 0, ci: wilson(0, 2) } },
+  });
+  const { recall } = judgedMetrics(rows, cases, judges, cache);
+  assert.equal(sources.a.recall.numerator + sources.b.recall.numerator, recall.numerator);
+  assert.equal(sources.a.recall.denominator + sources.b.recall.denominator, recall.denominator);
+});
+
+test('one gold source is reported even without judged trials', t => {
+  const { cache } = fixture(t);
+  const single = { ...item, defects: item.defects.map(d => ({ ...d, foundBy: 'review' })) };
+  assert.deepEqual(goldSourceReport([], [single], judges, cache), {
+    singleSource: true, sources: { review: { cases: 1, requiredGold: 3,
+      recall: { numerator: 0, denominator: 0, rate: null, ci: null } } },
+  });
+});
+
+test('missing and empty foundBy share unknown without changing existing metrics', t => {
+  const { cache, put } = fixture(t);
+  const rows = [trial(1, 'major')];
+  put(cache, rows[0], ['F1'], { version: JUDGE_PROMPT_VERSION });
+  const cases = [item, { ...item, id: 'empty', defects: [{ ...item.defects[0], foundBy: '' }] }];
+  const metrics = judgedMetrics(rows, cases, judges, cache);
+  const { goldSources, ...report } = metricsReport(rows, cases, judges, cache);
+  assert.deepEqual(goldSources, {
+    singleSource: true, sources: { unknown: { cases: 2, requiredGold: 4, recall: metrics.recall } },
+  });
+  assert.deepEqual(report, {
+    ...metrics, clean: { numerator: 0, denominator: 0, rate: null, ci: null, errors: 0 },
+    defectSilent: { numerator: 0, denominator: 1, rate: 0, ci: wilson(0, 1) },
+    judgePromptVersion: JUDGE_PROMPT_VERSION, judgeVersionMismatches: 0,
+    failedTrials: { defect: 0, clean: 0 }, withoutReview224: metrics,
+    findingsPerTrial: { trials: 1, all: 1, blocking: 1 },
+  });
+});
 
 test('metrics report defect trials with no blocking finding even with an empty judge cache', t => {
   const { cache } = fixture(t);

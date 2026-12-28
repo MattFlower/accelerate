@@ -275,6 +275,17 @@ but this rate helps distinguish silence from misses that flag the wrong issue
 or severity (RSI-Audit, arXiv 2612.22670, found that auditors answered “none”
 on 25–95% of runs even though most cases had a defect).
 
+Gold source. `goldSources` splits judged recall by each gold's `foundBy`.
+Validation Bench (Greptile, 2026-12-23) measured pool bias: a reviewer's recall
+on gold its own family supplied vs other gold was 88.2% vs 71.3% (Claude Code,
+Opus 5.5 xhigh) and 72.7% vs 69.3% (Codex). All 80 required escapes-dev gold
+in cases.json were found by the limitless orchestrator's review rounds, whose
+reviewer is gpt-6.1-sol at high effort run from a PR-specific brief (limitless
+docs/research fix-the-ruler report, 2026-10-29), so `singleSource` is true.
+Comparisons between reviewer families on this gold may carry a home advantage
+for Sol-family arms that this split cannot measure until gold from another
+source exists. Report-only: it changes no number used to rank arms.
+
 ```sh
 node evals/quality-review/validation-sample.mjs \
   --trials /path/to/trials --judge codex:MODEL:high --judge claude:MODEL:high \
