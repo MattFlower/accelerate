@@ -14,6 +14,21 @@ function sum(trials, getValue) {
   return total;
 }
 
+function toolBudget(trials) {
+  const counts = field => trials.map(row => row[field]).filter(Number.isFinite).sort((a, b) => a - b);
+  const calls = counts('toolCallTotal'), turns = counts('turns');
+  const percentile = (sorted, p) => sorted[Math.ceil(p * sorted.length) - 1] ?? null;
+  return {
+    rows: trials.length,
+    knownRows: trials.filter(row => Number.isFinite(row.toolCallTotal) && Number.isFinite(row.turns)).length,
+    toolCallTotal: { median: percentile(calls, 0.5), p90: percentile(calls, 0.9), max: calls.at(-1) ?? null },
+    turns: { median: percentile(turns, 0.5), max: turns.at(-1) ?? null },
+    maxTurns: trials.filter(row => row.maxTurns === true).length,
+    turnCaps: [...new Set(trials.map(row => row.turnCap).filter(cap => cap !== undefined))],
+    missingRows: trials.filter(row => ['turns', 'toolCallTotal', 'turnCap'].some(field => !(field in row))).length,
+  };
+}
+
 function armReport(dir, opts, secrets) {
   const { trials, cases } = readInputs({ trials: dir, cases: opts.cases });
   const ok = trials.filter(trial => trial.status === 'ok');
@@ -40,6 +55,7 @@ function armReport(dir, opts, secrets) {
       usdPerCaught: perCaught(cost),
       tokensPerCaught: Object.fromEntries(tokenFields.map(field => [field, perCaught(tokens[field])])),
       startedAt: { min: starts[0] ?? null, max: starts.at(-1) ?? null },
+      toolBudget: toolBudget(trials),
     },
   };
 }
@@ -72,3 +88,10 @@ const ordered = arms.map(({ report }) => report)
 const sequential = arms.every(arm => arm.completeStarts)
   && ordered.every((arm, i) => i === 0 || Date.parse(ordered[i - 1].startedAt.max) < Date.parse(arm.startedAt.min));
 console.log(JSON.stringify({ arms: ordered.map(arm => arm.arm), ...(sequential && { sequentialArms: true }) }));
+
+for (const { report: { arm, toolBudget: budget } } of arms) {
+  const { toolCallTotal: calls, turns } = budget;
+  console.error(`toolBudget ${arm}: ${budget.knownRows}/${budget.rows} known, ${budget.missingRows} missing fields, `
+    + `calls median/p90/max ${calls.median}/${calls.p90}/${calls.max}, turns median/max ${turns.median}/${turns.max}, `
+    + `maxTurns ${budget.maxTurns}, turnCaps ${JSON.stringify(budget.turnCaps)}`);
+}

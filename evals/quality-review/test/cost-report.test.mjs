@@ -31,28 +31,33 @@ test('cost report uses cached judgments and reports per-arm totals and launch or
     writeFileSync(join(dir, 'trials.jsonl'), trials.map(trial => JSON.stringify(trial)).join('\n') + '\n');
   }
   writeTrials(claude, [
-    { ...paid, sample: 2, findings: [], startedAt: start(2) },
-    { ...paid, sample: 1, startedAt: start(1) },
+    { ...paid, sample: 2, turns: 5, toolCallTotal: 9, turnCap: null, findings: [], startedAt: start(2) },
+    { ...paid, sample: 1, turns: 2, toolCallTotal: 0, turnCap: null, startedAt: start(1) },
   ]);
   function report() {
     const script = fileURLToPath(new URL('../cost-report.mjs', import.meta.url));
     const result = spawnSync(process.execPath, [script, '--cases', cases, '--judge-cache', cache,
       '--judges', targets.join(','), '--trials', codex, '--trials', claude], { encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /toolBudget claude-arm: 2\/2 known.*calls median\/p90\/max 0\/9\/9/);
     return result.stdout.trim().split('\n').map(JSON.parse);
   }
-  const failed = { ...subscription, status: 'error', tokens: undefined, startedAt: start(4) };
+  const failed = { ...subscription, status: 'error', turns: null, toolCallTotal: null, turnCap: 10, maxTurns: true, tokens: undefined, startedAt: start(4) };
   writeTrials(codex, [{ ...subscription, startedAt: start(3) }, failed]);
   const [codexReport, claudeReport, summary] = report();
   assert.deepEqual(codexReport, {
     arm: 'codex-arm', runtime: 'codex', modelRequested: 'reviewer', effortRequested: 'high', trials: 2, okTrials: 1,
     cost: null, tokens: subscription.tokens, caught: 1, unjudged: 0, usdPerCaught: null, tokensPerCaught: subscription.tokens,
+    toolBudget: { rows: 2, knownRows: 0, missingRows: 1, maxTurns: 1, turnCaps: [10],
+      toolCallTotal: { median: null, p90: null, max: null }, turns: { median: null, max: null } },
     startedAt: { min: start(3), max: start(4) },
   });
   assert.deepEqual(claudeReport, {
     arm: 'claude-arm', runtime: 'claude', modelRequested: 'reviewer', effortRequested: 'high', trials: 2, okTrials: 2,
     cost: 0.5, tokens: { input: 20, cachedInput: 100, cacheCreation: 40, output: 10, reasoningOutput: null }, caught: 1, unjudged: 1,
     usdPerCaught: 0.5, tokensPerCaught: { input: 20, cachedInput: 100, cacheCreation: 40, output: 10, reasoningOutput: null },
+    toolBudget: { rows: 2, knownRows: 2, missingRows: 0, maxTurns: 0, turnCaps: [null],
+      toolCallTotal: { median: 0, p90: 9, max: 9 }, turns: { median: 2, max: 5 } },
     startedAt: { min: start(1), max: start(2) },
   });
   assert.deepEqual(summary, { arms: ['claude-arm', 'codex-arm'], sequentialArms: true });

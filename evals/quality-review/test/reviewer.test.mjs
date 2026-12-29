@@ -53,7 +53,7 @@ emit({type:'turn.completed',usage:{input_tokens:100,cached_input_tokens:0,output
 } else {
 emit({type:'system',subtype:'init',model:'reported-model',claude_code_version:'1.2'});
 emit({type:'assistant',message:{content:[{type:'tool_use',id:'r1',name:'Read',input:{}},{type:'tool_use',id:'g1',name:'Grep',input:{}},{type:'tool_use',id:'r2',name:'Read',input:{}}]}});
-if(mode!=='missing') emit({type:'result',subtype:'success',is_error:false,...(mode==='garbage'?{result:'garbage'}:{structured_output:output})});
+if(mode!=='missing') emit({type:'result',subtype:'success',num_turns:4,is_error:false,...(mode==='garbage'?{result:'garbage'}:{structured_output:output})});
 }
 if(mode==='rawgarbage') console.log('not JSONL');
 console.error('fake stderr'); process.exitCode=mode==='exit'?7:0;
@@ -90,6 +90,9 @@ for (const runtime of ['codex', 'claude']) {
     assert.deepEqual(received.argv, buildArgv({ ...f, runtime }));
     assert.equal(result.base, f.expectedShas.base); assert.equal(result.head, f.expectedShas.head);
     assert.equal(result.modelReported, runtime === 'claude' ? 'reported-model' : null);
+    assert.equal(result.turns, runtime === 'codex' ? 1 : 4);
+    assert.equal(result.toolCallTotal, 3);
+    assert.equal(result.turnCap, null);
     assert.deepEqual(result.toolCalls, runtime === 'codex' ? { shell: 2, 'test.read': 1 } : { Read: 2, Grep: 1 });
     assert.ok(result.instructionManifest.some(e => e.path === '.agents/rules'));
     assert.equal(result.instructionFilesChanged.length, 3);
@@ -116,6 +119,7 @@ for (const runtime of ['codex', 'claude']) {
     assert.equal(r.okWithStopFlag, false);
     if (mode !== 'finding') assert.equal(typeof r.error, 'string');
     if (mode === 'exit') assert.equal(r.exitCode, 7);
+    if (mode === 'hang') assert.deepEqual([r.turns, r.toolCallTotal, r.turnCap], [null, null, null]);
     if (mode === 'hang') assert.deepEqual(r.tokens, { input: null, cachedInput: null, cacheCreation: null, output: null, reasoningOutput: null });
   });
 }
@@ -130,6 +134,7 @@ test('argv is explicit about read-only, effort, schema and unattended settings',
   assert.ok(codex.includes('read-only')); assert.ok(codex.includes('approval_policy="never"'));
   assert.ok(codex.includes('model_reasoning_effort="high"')); assert.ok(codex.includes('--output-schema')); assert.equal(codex.at(-1), '-');
   const claude = buildArgv({ runtime: 'claude', model: 'm', effort: 'high' });
+  for (const argv of [codex, claude]) assert.doesNotMatch(argv.join(' '), /--max-turns|max_turns/);
   assert.equal(claude[claude.indexOf('--setting-sources') + 1], '');
   assert.equal(claude[claude.indexOf('--tools') + 1], 'Read,Grep,Glob,Bash');
   assert.equal(claude[claude.indexOf('--permission-mode') + 1], 'dontAsk');
@@ -173,9 +178,12 @@ test('parser rejects runtime failures and keeps counts on malformed output', () 
 });
 
 test('Codex sums usage across completed turns and preserves reported zero', () => {
-  const { tokens } = parseTranscript(`{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":20}}
+  const { tokens, turns } = parseTranscript(`{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":20}}
 {"type":"turn.completed","usage":{"input_tokens":50,"output_tokens":10,"cache_creation_input_tokens":12}}
 {"type":"turn.failed","usage":{"input_tokens":500}}`, 'codex');
+  assert.equal(turns, 2);
+  assert.equal(parseTranscript('{"type":"turn.failed"}', 'codex').turns, 0);
+  assert.equal(parseTranscript('bad JSON', 'codex').turns, null);
   assert.deepEqual(tokens, { input: 150, cachedInput: 0, cacheCreation: null, output: 30, reasoningOutput: null });
 });
 
@@ -229,7 +237,10 @@ test('Claude Bash counts include the first two command words and deduplicate cal
     { id: 'missing' },
   ].map(({ id, command }) => ({ type: 'tool_use', id, name: 'Bash', input: { command } }));
   const transcript = JSON.stringify({ type: 'assistant', message: { content: calls } });
-  assert.deepEqual(parseTranscript(transcript, 'claude').toolCalls,
+  const parsed = parseTranscript(transcript, 'claude');
+  assert.equal(parsed.turns, null);
+  assert.equal(parsed.toolCallTotal, 7);
+  assert.deepEqual(parsed.toolCalls,
     { Bash: 7, 'Bash:git diff': 2, 'Bash:git log': 1, 'Bash:git show': 1, 'Bash:git status': 1 });
 });
 
@@ -411,6 +422,7 @@ process.exitCode = ${exitCode};
     const result = await runReviewer({ ...f, runtime, bin });
     assert.equal(result.status, failureClass ? 'error' : 'ok');
     assert.equal(result.failureClass, failureClass);
+    assert.equal(result.maxTurns, events.some(event => event.subtype === 'error_max_turns'));
     assert.deepEqual(result.stopReasons, stopReasons);
     assert.equal(result.refusalSuspected, refusalSuspected);
     assert.equal(result.okWithStopFlag, failureClass === null);

@@ -53,7 +53,7 @@ const emptyTokens = () => ({ input: null, cachedInput: null, cacheCreation: null
 export function parseTranscript(stdout, runtime) {
   const toolCalls = {}, seen = new Set();
   const models = new Map(), stopReasons = new Set();
-  let maxTurns = false;
+  let maxTurns = false, turns = null, toolCallTotal = null;
   const observeStop = reason => { if (typeof reason === 'string') stopReasons.add(reason); };
   function observe(model, events, costUsd) {
     if (typeof model !== 'string') return;
@@ -72,10 +72,13 @@ export function parseTranscript(stdout, runtime) {
   for (const line of stdout.split('\n').filter(s => s.trim())) {
     let e; try { e = JSON.parse(line); } catch { error = 'Unparseable transcript JSONL'; continue; }
     if (!e || typeof e !== 'object') { error = 'Invalid transcript event'; continue; }
+    toolCallTotal ??= 0;
     if (runtime === 'codex') {
+      turns ??= 0;
       const version = e.cli_version ?? e.codex_version ?? e.version ?? e.item?.cli_version ?? e.item?.version;
       if (typeof version === 'string') cliVersionReported ??= version;
       if (e.type === 'turn.completed') {
+        turns++;
         addTokens('input', e.usage?.input_tokens);
         addTokens('cachedInput', e.usage?.cached_input_tokens);
         addTokens('cacheCreation', e.usage?.cache_write_input_tokens);
@@ -115,6 +118,7 @@ export function parseTranscript(stdout, runtime) {
         }
       }
       if (e.type === 'result') {
+        if (Number.isInteger(e.num_turns)) turns = e.num_turns;
         addTokens('input', e.usage?.input_tokens);
         addTokens('cachedInput', e.usage?.cache_read_input_tokens);
         addTokens('cacheCreation', e.usage?.cache_creation_input_tokens);
@@ -132,7 +136,10 @@ export function parseTranscript(stdout, runtime) {
   }
   const modelsObserved = Object.fromEntries(models);
   const extraModels = Object.keys(modelsObserved).some(model => model !== modelReported);
-  return { toolCalls, cliVersionReported, modelReported, modelsObserved, extraModels, final, error, cost, tokens, stopReasons: [...stopReasons].sort(), maxTurns };
+  for (const [name, calls] of Object.entries(toolCalls)) {
+    if (!name.startsWith('Bash:')) toolCallTotal += calls;
+  }
+  return { toolCalls, toolCallTotal, turns, cliVersionReported, modelReported, modelsObserved, extraModels, final, error, cost, tokens, stopReasons: [...stopReasons].sort(), maxTurns };
 }
 export async function runReviewer(opts) {
   const { caseId, caseRepo, expectedShas: { base, head }, runtime, model, effort, sample, promptFile, outDir,
@@ -153,6 +160,8 @@ export async function runReviewer(opts) {
       ...(promptMetadata.droppedField === 'on' && { droppedField: 'on' }),
     }),
     instructionManifest: manifest, instructionFilesChanged: changedInstructionFiles(caseRepo), toolCalls: {},
+    turns: null, toolCallTotal: null, maxTurns: false,
+    turnCap: null, // buildArgv passes no turn cap to either CLI.
     cost: null, tokens: emptyTokens(), durationMs: 0, exitCode: null, status: 'error', findings: null, error: null,
     stopReasons: [], failureClass: null, refusalSuspected: false, okWithStopFlag: false };
   mkdirSync(outDir, { recursive: true });
@@ -189,7 +198,7 @@ export async function runReviewer(opts) {
   record.durationMs = Math.round(performance.now() - start);
   const stdout = redact(Buffer.concat(stdoutChunks).toString(), secrets);
   writeFileSync(`${prefix}.jsonl`, stdout); writeFileSync(`${prefix}.stderr`, redact(Buffer.concat(stderrChunks).toString(), secrets));
-  let failureStage = 'transcript-error', maxTurns = false;
+  let failureStage = 'transcript-error';
   try {
     const parsed = parseTranscript(stdout.toString('utf8'), runtime);
     record.cost = parsed.cost; record.toolCalls = parsed.toolCalls; record.modelReported = parsed.modelReported;
@@ -197,7 +206,9 @@ export async function runReviewer(opts) {
     record.tokens = parsed.tokens;
     record.modelsObserved = parsed.modelsObserved; record.extraModels = parsed.extraModels;
     record.stopReasons = parsed.stopReasons;
-    maxTurns = parsed.maxTurns;
+    record.turns = parsed.turns;
+    record.toolCallTotal = parsed.toolCallTotal;
+    record.maxTurns = parsed.maxTurns;
     if (timedOut) throw new Error(`Timeout after ${timeoutMs}ms`);
     if (launchError) throw new Error(launchError);
     if (record.exitCode !== 0) {
@@ -219,7 +230,7 @@ export async function runReviewer(opts) {
     if (timedOut) record.failureClass = 'timeout';
     else if (launchError) record.failureClass = 'launch';
     else if (record.stopReasons.includes('refusal')) record.failureClass = 'refusal';
-    else if (record.stopReasons.includes('max_tokens') || maxTurns) record.failureClass = 'truncated';
+    else if (record.stopReasons.includes('max_tokens') || record.maxTurns) record.failureClass = 'truncated';
     else record.failureClass = failureStage;
     record.refusalSuspected = record.failureClass === 'refusal'
       || /refus|safety|safeguard|usage polic|cyber|content polic/i.test(record.error);

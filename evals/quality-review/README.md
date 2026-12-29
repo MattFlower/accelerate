@@ -601,6 +601,24 @@ caught count from cached judged recall and prints null for ratios with zero
 caught defects. Codex on the ChatGPT plan reports no USD, so compare Codex arms
 by tokens.
 
+Compare arms at a recorded budget. Each sample records `turns` from Claude's
+integer `result.num_turns` (null if absent) or the number of Codex
+`turn.completed` events. `toolCallTotal` sums `toolCalls` excluding the
+`Bash:` breakdown already counted under `Bash`. Both counts are null when
+no events parse. `turnCap` is null because the harness passes no explicit
+turn limit to either CLI. `maxTurns` flags a Claude `error_max_turns` result.
+`turns` is not comparable across runtimes (a Codex `exec` usually completes
+one turn with many tool items; Claude counts every assistant turn), so compare
+runtimes on `toolCallTotal` and use `turns` only within a runtime.
+
+Each arm's `toolBudget` includes all rows, even failures. `knownRows` counts
+rows with both numeric counts. `missingRows` counts older rows lacking any of
+`turns`, `toolCallTotal`, or `turnCap`. The report uses available values for
+each metric independently and gives nearest-rank medians, maxima, and the
+90th percentile for tool calls. It also counts true `maxTurns` flags and lists
+distinct `turnCaps`, including explicit nulls. A readable summary goes to
+stderr after the JSON output.
+
 Launch ranges include failed trials. The summary lists arms in start order and
 includes `sequentialArms: true` when every trial has a launch timestamp and the
 ranges are disjoint. To counterbalance launch order, interleave arms by case
