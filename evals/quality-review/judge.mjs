@@ -173,16 +173,16 @@ export function judgedMetrics(trials, cases, judges, cacheDir, secrets = [], mis
   }
   return { judges, recall: rate(caught, total), perJudge: judges.map((judge, i) => ({ judge, ...rate(counts[i], total) })), contested, underRated, unjudged, agreement: { rate: total ? agreed / total : null } };
 }
-export function goldSourceReport(trials, cases, judges, cacheDir, secrets = []) {
+function groupedGoldRecall(trials, cases, judges, cacheDir, secrets, field) {
   if (judges.length !== 2) throw new Error('exactly two judges are required');
   const groups = new Map();
-  const sourceOf = (item, id) => item.defects[Number(id.slice(1)) - 1].foundBy || 'unknown';
+  const groupOf = (item, id) => item.defects[Number(id.slice(1)) - 1][field] || 'unknown';
   for (const item of cases) {
     if (item.kind !== 'real') continue;
     for (const id of requiredGoldIds(item)) {
-      const source = sourceOf(item, id);
-      if (!groups.has(source)) groups.set(source, { ids: new Set(), requiredGold: 0, caught: 0, total: 0 });
-      const group = groups.get(source);
+      const key = groupOf(item, id);
+      if (!groups.has(key)) groups.set(key, { ids: new Set(), requiredGold: 0, caught: 0, total: 0 });
+      const group = groups.get(key);
       group.ids.add(item.id);
       group.requiredGold++;
     }
@@ -191,15 +191,21 @@ export function goldSourceReport(trials, cases, judges, cacheDir, secrets = []) 
     const matches = judges.map(j => cachedJudgment(cacheDir, j, item, output, secrets)?.matches);
     if (matches.some(m => !m)) continue;
     for (const { id, caught } of requiredGoldDecisions(item, output, matches)) {
-      const group = groups.get(sourceOf(item, id));
+      const group = groups.get(groupOf(item, id));
       group.total++;
       if (caught) group.caught++;
     }
   }
-  const sources = Object.fromEntries(Array.from(groups, ([source, group]) => [source, {
+  return Object.fromEntries(Array.from(groups, ([key, group]) => [key, {
     cases: group.ids.size, requiredGold: group.requiredGold, recall: rate(group.caught, group.total),
   }]));
-  return { singleSource: groups.size === 1, sources };
+}
+export function goldSourceReport(trials, cases, judges, cacheDir, secrets = []) {
+  const sources = groupedGoldRecall(trials, cases, judges, cacheDir, secrets, 'foundBy');
+  return { singleSource: Object.keys(sources).length === 1, sources };
+}
+export function goldCategoryReport(trials, cases, judges, cacheDir, secrets = []) {
+  return { categories: groupedGoldRecall(trials, cases, judges, cacheDir, secrets, 'category') };
 }
 export function cleanMetrics(trials, cases) {
   const clean = trials.filter(t => cases.some(c => c.id === t.caseId && c.kind === 'clean'));
@@ -219,5 +225,6 @@ export function metricsReport(trials, cases, judges, cacheDir, secrets = []) {
     withoutReview224: judgedMetrics(trials.filter(t => t.caseId !== 'review-224'), cases, judges, cacheDir, secrets),
     findingsPerTrial: { trials: ok.length, all: ok.length ? ok.reduce((n, t) => n + t.findings.length, 0) / ok.length : null,
       blocking: ok.length ? ok.reduce((n, t) => n + t.findings.filter(isBlocking).length, 0) / ok.length : null },
-    goldSources: goldSourceReport(trials, cases, judges, cacheDir, secrets) };
+    goldSources: goldSourceReport(trials, cases, judges, cacheDir, secrets),
+    goldCategories: goldCategoryReport(trials, cases, judges, cacheDir, secrets) };
 }

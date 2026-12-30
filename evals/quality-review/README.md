@@ -286,6 +286,19 @@ Comparisons between reviewer families on this gold may carry a home advantage
 for Sol-family arms that this split cannot measure until gold from another
 source exists. Report-only: it changes no number used to rank arms.
 
+`goldCategories` shows case counts, required gold counts and judged recall by
+gold `category` (missing or empty becomes `unknown`). Both new views are
+report-only and change no ranking number. Only `category` slices exist for
+these views. There are no out-of-diff or spec-mismatch labels.
+
+`paired-report.mjs` takes the same flags as `matched-volume-report.mjs`.
+It pairs required gold by case, trial order within case and gold ID. Only pairs
+judged on both sides enter the recall change in percentage points and exact
+two-sided McNemar test. `unpairedA` and `unpairedB` count judged gold lacking a
+judged counterpart. Run A/A first to measure noise per slice. At least six one-way
+discordant pairs are needed for p < 0.05, so `minDetectableNetGold` is null
+for slices with fewer than six pairs.
+
 ```sh
 node evals/quality-review/validation-sample.mjs \
   --trials /path/to/trials --judge codex:MODEL:high --judge claude:MODEL:high \

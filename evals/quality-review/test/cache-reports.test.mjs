@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { JUDGE_PROMPT_VERSION, goldSourceReport, judgedMetrics, judgePayload, keyFor, metricsReport, targetOf, wilson } from '../judge.mjs';
+import { JUDGE_PROMPT_VERSION, goldCategoryReport, goldSourceReport, secretsForAuth, judgedMetrics, judgePayload, keyFor, metricsReport, targetOf, wilson } from '../judge.mjs';
+import { main as paired } from '../paired-report.mjs';
 import { main as volume } from '../matched-volume-report.mjs';
 
 const judges = ['codex:one', 'claude:two'];
@@ -31,7 +32,7 @@ function fixture(t, caseItem = item) {
   function write(dir, trials) {
     writeFileSync(join(dir, 'trials.jsonl'), trials.map(row => JSON.stringify(row)).join('\n'));
   }
-  function put(dir, row, ids, { version, historical = false, targets = judges } = {}) {
+  function put(dir, row, ids, { version, historical = false, targets = judges, secrets = [] } = {}) {
     for (const target of targets) {
       const judge = targetOf(target);
       const matches = caseItem.defects.map((_, i) => ({
@@ -40,7 +41,7 @@ function fixture(t, caseItem = item) {
       const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
       const key = historical
         ? hash([version, judge, caseItem.id, hash(caseItem.defects), hash(judgePayload(caseItem, row.findings).findings)])
-        : keyFor(judge, caseItem, row.findings);
+        : keyFor(judge, caseItem, row.findings, secrets);
       writeFileSync(join(dir, key + '.json'), JSON.stringify({ judge, matches, promptVersion: version }));
     }
   }
@@ -51,10 +52,10 @@ function fixture(t, caseItem = item) {
       return JSON.parse(execFileSync(process.execPath, [fileURLToPath(new URL('../judge-flips.mjs', import.meta.url)),
         '--trials', root, '--a', a, '--b', b, ...flags]));
     },
-    report(left, right) {
+    report(left, right, run = volume, extra = []) {
       write(a, left);
       write(b, right);
-      const result = volume(['--trials-a', a, '--trials-b', b, '--cache', cache, '--out', out, ...flags]);
+      const result = run(['--trials-a', a, '--trials-b', b, '--cache', cache, '--out', out, ...flags, ...extra]);
       assert.deepEqual(JSON.parse(readFileSync(out)), result);
       return result;
     },
@@ -96,10 +97,11 @@ test('missing and empty foundBy share unknown without changing existing metrics'
   put(cache, rows[0], ['F1'], { version: JUDGE_PROMPT_VERSION });
   const cases = [item, { ...item, id: 'empty', defects: [{ ...item.defects[0], foundBy: '' }] }];
   const metrics = judgedMetrics(rows, cases, judges, cache);
-  const { goldSources, ...report } = metricsReport(rows, cases, judges, cache);
+  const { goldSources, goldCategories, ...report } = metricsReport(rows, cases, judges, cache);
   assert.deepEqual(goldSources, {
     singleSource: true, sources: { unknown: { cases: 2, requiredGold: 4, recall: metrics.recall } },
   });
+  assert.deepEqual(goldCategories, { categories: goldSources.sources });
   assert.deepEqual(report, {
     ...metrics, clean: { numerator: 0, denominator: 0, rate: null, ci: null, errors: 0 },
     defectSilent: { numerator: 0, denominator: 1, rate: 0, ci: wilson(0, 1) },
@@ -204,4 +206,79 @@ test('out-of-order samples can truncate opposite arms and equal lengths add no r
   assert.equal(r.b.randomExpectedCaughtOnTruncatedPairs, 1/3);
   assert.equal(r.b.matched.caught, 2);
   assert.deepEqual(r.differenceBMinusA, { full: -2/9, matched: -1/9 });
+});
+
+const categorized = { ...item, defects: item.defects.map((d, i) => ({
+  ...d, category: ['correctness', 'security', '', 'optional'][i],
+})) };
+
+test('category totals reproduce judged recall, including repeated trials and unknown categories', t => {
+  const { put, cache } = fixture(t, categorized);
+  const cases = [categorized, { ...item, id: 'unused', defects: [item.defects[0]] }];
+  const row = trial(1, 'major', 'minor', 'blocker'), partial = trial(2, 'major');
+  put(cache, row, ['F1', 'F2', 'F3']);
+  put(cache, partial, ['F1'], { targets: [judges[0]] });
+  const args = [[row, partial, row], cases, judges, cache];
+  const { categories } = goldCategoryReport(...args);
+  assert.deepEqual(metricsReport(...args).goldCategories, { categories });
+  assert.deepEqual(Object.keys(categories), ['correctness', 'security', 'unknown']);
+  assert.deepEqual(categories.unknown, { cases: 2, requiredGold: 2,
+    recall: { numerator: 2, denominator: 2, rate: 1, ci: wilson(2, 2) } });
+  assert.equal(categories.security.recall.numerator, 0);
+  const { recall } = judgedMetrics(...args);
+  for (const field of ['numerator', 'denominator'])
+    assert.equal(Object.values(categories).reduce((sum, c) => sum + c.recall[field], 0), recall[field]);
+});
+
+test('paired gold reports exact discordant tails and additive category counts', t => {
+  const { put, cache, report } = fixture(t, categorized);
+  const rows = [1, 2, 3, 4].map(i => trial(i, 'major', 'major', 'major'));
+  const [miss, hit, first, rest] = rows;
+  put(cache, miss, []);
+  put(cache, hit, ['F1', 'F2', 'F3']);
+  put(cache, first, ['F1']);
+  put(cache, rest, [null, 'F2', 'F3']);
+  assert.deepEqual(report([miss, miss], [hit, hit], paired).overall, {
+    n: 6, both: 0, onlyA: 0, onlyB: 6, neither: 0, unpairedA: 0, unpairedB: 0,
+    netBMinusA: 6, netBMinusAPoints: 100, pValue: 0.03125, minDetectableNetGold: 6,
+  });
+  const { overall, categories } = report([first, miss, first], [rest, hit, first], paired);
+  assert.deepEqual(overall, {
+    n: 9, both: 1, onlyA: 1, onlyB: 5, neither: 2, unpairedA: 0, unpairedB: 0,
+    netBMinusA: 4, netBMinusAPoints: 400 / 9, pValue: 0.21875, minDetectableNetGold: 6,
+  });
+  assert.equal(categories.correctness.onlyA, 1);
+  assert.equal(categories.security.minDetectableNetGold, null);
+  assert.equal(categories.unknown.onlyB, 2);
+  for (const field of ['n', 'both', 'onlyA', 'onlyB', 'neither', 'netBMinusA'])
+    assert.equal(Object.values(categories).reduce((sum, c) => sum + c[field], 0), overall[field]);
+  assert.equal(report(rows, rows, paired).overall.pValue, 1);
+});
+
+test('missing judgments on either side leave holes in trial order', t => {
+  const { put, cache, report } = fixture(t);
+  const hit = trial(1, 'major'), miss = trial(2, 'major'), partial = trial(3, 'major');
+  put(cache, hit, ['F1']);
+  put(cache, miss, []);
+  put(cache, partial, [], { targets: [judges[0]] });
+  const { overall } = report([partial, hit, hit, miss], [hit, partial, miss], paired);
+  assert.deepEqual(overall, {
+    n: 3, both: 0, onlyA: 1, onlyB: 0, neither: 2, unpairedA: 6, unpairedB: 3,
+    netBMinusA: -1, netBMinusAPoints: -100 / 3, pValue: 1, minDetectableNetGold: null,
+  });
+});
+
+test('paired --pass-auth reads the redacted cache key in both arms', t => {
+  const previous = process.env.CLAUDE_CODE_OAUTH_TOKEN;
+  t.after(() => {
+    if (previous === undefined) delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
+    else process.env.CLAUDE_CODE_OAUTH_TOKEN = previous;
+  });
+  process.env.CLAUDE_CODE_OAUTH_TOKEN = 'fixture-token';
+  const { put, cache, report } = fixture(t);
+  const row = trial(1, 'major');
+  row.findings[0].detail = 'contains fixture-token';
+  put(cache, row, ['F1'], { secrets: secretsForAuth(true) });
+  assert.equal(report([row], [row], paired).overall.n, 0);
+  assert.equal(report([row], [row], paired, ['--pass-auth']).overall.both, 1);
 });
