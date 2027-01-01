@@ -171,7 +171,8 @@ export function judgedMetrics(trials, cases, judges, cacheDir, secrets = [], mis
       else if (mapped.every(Boolean)) underRated++;
     }
   }
-  return { judges, recall: rate(caught, total), perJudge: judges.map((judge, i) => ({ judge, ...rate(counts[i], total) })), contested, underRated, unjudged, agreement: { rate: total ? agreed / total : null } };
+  const judgeSplit = { onlyA: counts[0] - caught, onlyB: counts[1] - caught, both: caught, judgeA: judges[0], judgeB: judges[1] };
+  return { judges, recall: rate(caught, total), perJudge: judges.map((judge, i) => ({ judge, ...rate(counts[i], total) })), contested, underRated, unjudged, agreement: { rate: total ? agreed / total : null }, judgeSplit };
 }
 function groupedGoldRecall(trials, cases, judges, cacheDir, secrets, field) {
   if (judges.length !== 2) throw new Error('exactly two judges are required');

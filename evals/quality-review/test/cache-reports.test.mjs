@@ -62,6 +62,27 @@ function fixture(t, caseItem = item) {
   };
 }
 
+test('judgeSplit reports contested gold by judge without changing existing metrics', t => {
+  const { cache, put } = fixture(t);
+  const row = trial(1, 'major', 'blocker', 'major', 'minor');
+  put(cache, row, ['F1', 'F4', 'F3'], { targets: [judges[0]] });
+  put(cache, row, [null, 'F2', 'F3'], { targets: [judges[1]] });
+  const { judgeSplit, ...metrics } = judgedMetrics([row], [item], judges, cache);
+  assert.deepEqual(judgeSplit, { onlyA: 1, onlyB: 1, both: 1, judgeA: judges[0], judgeB: judges[1] });
+  assert.equal(judgeSplit.onlyA + judgeSplit.onlyB, metrics.contested);
+  assert.equal(judgeSplit.both, metrics.recall.numerator);
+  assert.deepEqual(metrics, {
+    judges, recall: { numerator: 1, denominator: 3, rate: 1 / 3, ci: wilson(1, 3) },
+    perJudge: judges.map(judge => ({ judge, numerator: 2, denominator: 3, rate: 2 / 3, ci: wilson(2, 3) })),
+    contested: 2, underRated: 0, unjudged: 0, agreement: { rate: 2 / 3 },
+  });
+
+  // Unequal counts expose reversed judge order.
+  put(cache, row, ['F1', 'F2', 'F3'], { targets: [judges[1]] });
+  assert.deepEqual(judgedMetrics([row], [item], judges, cache).judgeSplit,
+    { onlyA: 0, onlyB: 1, both: 2, judgeA: judges[0], judgeB: judges[1] });
+});
+
 test('gold sources count all real cases and split only fully judged recall', t => {
   const mixed = { ...item, defects: item.defects.map((d, i) => ({ ...d, foundBy: ['a', 'b', 'a', 'optional'][i] })) };
   const cases = [mixed, { ...mixed, id: 'unused', defects: [mixed.defects[1]] }, { ...mixed, id: 'clean', kind: 'clean' }];

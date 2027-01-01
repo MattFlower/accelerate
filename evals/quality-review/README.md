@@ -234,6 +234,7 @@ source clone was changed by verification.
 `src/evals/judge.ts:22–169,200–275`. Prompt bytes and prompt-version hashing,
 G1/F1 ids, strict validation, stable confidence-ordered de-duplication, required
 gold selection, and caught/contested/underRated/agreement rules follow that source.
+The report-only `judgeSplit` groups contested golds by which judge in `perJudge` alone mapped them to a blocking finding (`onlyA` or `onlyB`).
 A caught gold requires both judges to map it to a blocker or major finding
 (`src/pipeline/review.ts:188–189`). Agreement means both mapped or both null,
 even when they map to different findings. Missing judgments exclude that trial's
