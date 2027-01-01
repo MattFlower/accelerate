@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { JUDGE_PROMPT_VERSION, goldCategoryReport, goldSourceReport, secretsForAuth, judgedMetrics, judgePayload, keyFor, metricsReport, targetOf, wilson } from '../judge.mjs';
+import { JUDGE_PROMPT_VERSION, gateBandReport, goldCategoryReport, goldSourceReport, secretsForAuth, judgedMetrics, judgePayload, keyFor, metricsReport, targetOf, wilson } from '../judge.mjs';
 import { main as paired } from '../paired-report.mjs';
 import { main as volume } from '../matched-volume-report.mjs';
 
@@ -97,7 +97,10 @@ test('missing and empty foundBy share unknown without changing existing metrics'
   put(cache, rows[0], ['F1'], { version: JUDGE_PROMPT_VERSION });
   const cases = [item, { ...item, id: 'empty', defects: [{ ...item.defects[0], foundBy: '' }] }];
   const metrics = judgedMetrics(rows, cases, judges, cache);
-  const { goldSources, goldCategories, ...report } = metricsReport(rows, cases, judges, cache);
+  const { gateBand, goldSources, goldCategories, ...report } = metricsReport(rows, cases, judges, cache);
+  assert.deepEqual(gateBand, gateBandReport(rows, cases));
+  assert.equal(gateBand.fpr, null);
+  assert.equal(gateBand.youdenJ, null);
   assert.deepEqual(goldSources, {
     singleSource: true, sources: { unknown: { cases: 2, requiredGold: 4, recall: metrics.recall } },
   });
@@ -109,6 +112,56 @@ test('missing and empty foundBy share unknown without changing existing metrics'
     failedTrials: { defect: 0, clean: 0 }, withoutReview224: metrics,
     findingsPerTrial: { trials: 1, all: 1, blocking: 1 },
   });
+});
+
+const gateCases = [item, { id: 'clean', kind: 'clean' }];
+function gateRows(caseId, blocks, silent) {
+  return Array.from({ length: blocks + silent }, (_, i) => ({
+    ...(i < blocks ? trial(i + 1, 'major', 'blocker') : trial(i + 1, 'minor')), caseId,
+  }));
+}
+
+test('gate band counts each successful trial once and agrees with clean and defectSilent', t => {
+  const { cache } = fixture(t);
+  const rows = [
+    ...gateRows(item.id, 6, 4), ...gateRows('clean', 2, 8),
+    ...gateCases.map(c => ({ caseId: c.id, status: 'error', findings: null })),
+  ];
+  const { gateBand, clean, defectSilent } = metricsReport(rows, gateCases, judges, cache);
+  assert.deepEqual(gateBand.counts, { tp: 6, fn: 4, fp: 2, tn: 8 });
+  const { tp, fn, fp, tn } = gateBand.counts;
+  assert.deepEqual([fp, fp + tn], [clean.numerator, clean.denominator]);
+  assert.deepEqual([fn, tp + fn], [defectSilent.numerator, defectSilent.denominator]);
+  assert.equal(gateBand.tpr, 0.6);
+  assert.equal(gateBand.fpr, 0.2);
+  assert.equal(gateBand.youdenJ, 0.4);
+  assert.equal(gateBand.diagnosticOddsRatio, 6);
+  assert.deepEqual(gateBand.effectiveCostOdds, {
+    lower: 1 / 3, upper: 2, lowerIsZero: false, upperUnbounded: false, empty: false,
+  });
+  assert.deepEqual(gateBand.atEvalPrevalence, { prevalence: 0.5, lower: 1 / 3, upper: 2 });
+});
+
+test('gate band is empty for zero or negative Youden J', () => {
+  for (const fp of [1, 2]) {
+    const band = gateBandReport([...gateRows(item.id, 1, 1), ...gateRows('clean', fp, 2 - fp)], gateCases);
+    assert.equal(band.effectiveCostOdds.empty, true);
+  }
+});
+
+test('gate band distinguishes zero and unbounded limits at unequal prevalence', () => {
+  const noFP = gateBandReport([...gateRows(item.id, 1, 1), ...gateRows('clean', 0, 4)], gateCases);
+  assert.deepEqual(noFP.effectiveCostOdds, {
+    lower: 0, upper: 2, lowerIsZero: true, upperUnbounded: false, empty: false,
+  });
+  assert.equal(noFP.diagnosticOddsRatio, null);
+  assert.deepEqual(noFP.atEvalPrevalence, { prevalence: 1 / 3, lower: 0, upper: 4 });
+  const noFN = gateBandReport([...gateRows(item.id, 2, 0), ...gateRows('clean', 1, 3)], gateCases);
+  assert.deepEqual(noFN.effectiveCostOdds, {
+    lower: 0.25, upper: null, lowerIsZero: false, upperUnbounded: true, empty: false,
+  });
+  assert.equal(noFN.diagnosticOddsRatio, null);
+  assert.deepEqual(noFN.atEvalPrevalence, { prevalence: 1 / 3, lower: 0.5, upper: null });
 });
 
 test('metrics report defect trials with no blocking finding even with an empty judge cache', t => {

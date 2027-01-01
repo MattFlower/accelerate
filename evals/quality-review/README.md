@@ -291,6 +291,12 @@ gold `category` (missing or empty becomes `unknown`). Both new views are
 report-only and change no ranking number. Only `category` slices exist for
 these views. There are no out-of-diff or spec-mismatch labels.
 
+`gateBand` is report-only and changes no ranking number. A gate beats both
+blocking every PR and blocking none only for `lower < k < upper`, where
+`k = (miss cost / false-block cost) × p / (1 − p)` and `p` is the share of PRs
+with a must-fix defect in use. On escapes-dev, clean cases are much smaller
+than defect cases, so blocking large PRs can make the gate look better than it is.
+
 `paired-report.mjs` takes the same flags as `matched-volume-report.mjs`.
 It pairs required gold by case, trial order within case and gold ID. Only pairs
 judged on both sides enter the recall change in percentage points and exact

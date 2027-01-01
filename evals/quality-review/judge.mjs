@@ -212,6 +212,32 @@ export function cleanMetrics(trials, cases) {
   const ok = clean.filter(t => t.status === 'ok');
   return { ...rate(ok.filter(t => t.findings.some(isBlocking)).length, ok.length), errors: clean.filter(t => t.status !== 'ok').length };
 }
+export function gateBandReport(trials, cases) {
+  const { numerator: fp, denominator: clean } = cleanMetrics(trials, cases);
+  const defects = trials.filter(t => t.status === 'ok' && cases.some(c => c.id === t.caseId && c.kind !== 'clean'));
+  const tp = defects.filter(t => t.findings.some(isBlocking)).length;
+  const fn = defects.length - tp;
+  const tn = clean - fp;
+  const ratio = (n, d) => d === 0 ? null : n / d;
+  const tpr = ratio(tp, defects.length);
+  const fpr = ratio(fp, clean);
+  // Use common denominators to avoid rounding intermediate rates.
+  const youdenJ = ratio(tp * tn - fp * fn, defects.length * clean);
+  return {
+    counts: { tp, fn, fp, tn },
+    tpr, fpr, youdenJ,
+    diagnosticOddsRatio: ratio(tp * tn, fp * fn),
+    effectiveCostOdds: {
+      lower: ratio(fp * defects.length, clean * tp),
+      upper: ratio(tn * defects.length, clean * fn),
+      lowerIsZero: fp === 0, upperUnbounded: fn === 0, empty: youdenJ !== null && youdenJ <= 0,
+    },
+    atEvalPrevalence: {
+      prevalence: ratio(defects.length, defects.length + clean), lower: ratio(fp, tp), upper: ratio(tn, fn),
+    },
+    note: "Report-only. k = (miss cost / false-block cost) x (defect odds in use). The detector beats both constant policies only for lower < k < upper. atEvalPrevalence uses this eval's case mix, which is not production's. On escapes-dev, clean cases are much smaller than defect cases (Decision research-integrator-20261117-1), so a PR-level band here can flatter size-driven blocking.",
+  };
+}
 export function metricsReport(trials, cases, judges, cacheDir, secrets = []) {
   const ok = trials.filter(t => t.status === 'ok');
   const clean = cleanMetrics(trials, cases);
@@ -226,5 +252,6 @@ export function metricsReport(trials, cases, judges, cacheDir, secrets = []) {
     findingsPerTrial: { trials: ok.length, all: ok.length ? ok.reduce((n, t) => n + t.findings.length, 0) / ok.length : null,
       blocking: ok.length ? ok.reduce((n, t) => n + t.findings.filter(isBlocking).length, 0) / ok.length : null },
     goldSources: goldSourceReport(trials, cases, judges, cacheDir, secrets),
-    goldCategories: goldCategoryReport(trials, cases, judges, cacheDir, secrets) };
+    goldCategories: goldCategoryReport(trials, cases, judges, cacheDir, secrets),
+    gateBand: gateBandReport(trials, cases) };
 }
